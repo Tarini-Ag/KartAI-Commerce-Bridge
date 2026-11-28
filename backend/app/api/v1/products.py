@@ -10,9 +10,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.api.v1.deps import get_store_or_404, get_store_product_or_404
 from app.db import get_db
 from app.models.product import Product
-from app.models.store import Store
 from app.schemas.product import (
     ProductCreate,
     ProductListResponse,
@@ -26,35 +26,6 @@ router = APIRouter(prefix="/products", tags=["products"])
 def _escape_like(value: str) -> str:
     """Escape SQL LIKE/ILIKE wildcard characters."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _get_store_or_404(db: Session, store_id: uuid.UUID) -> Store:
-    store = db.scalar(select(Store).where(Store.id == store_id))
-    if store is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Store not found.",
-        )
-    return store
-
-
-def _get_store_product_or_404(
-    db: Session,
-    store_id: uuid.UUID,
-    product_id: uuid.UUID,
-) -> Product:
-    product = db.scalar(
-        select(Product).where(
-            Product.id == product_id,
-            Product.store_id == store_id,
-        )
-    )
-    if product is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Product not found.",
-        )
-    return product
 
 
 @router.post("", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
@@ -73,7 +44,7 @@ def create_product(
             detail="Cross-store product creation is forbidden.",
         )
 
-    _get_store_or_404(db, payload.store_id)
+    get_store_or_404(db, payload.store_id)
 
     existing = db.scalar(
         select(Product.id).where(
@@ -135,7 +106,7 @@ def list_products(
     db: Session = Depends(get_db),
 ) -> ProductListResponse:
     """List paginated products belonging to a store with optional filters."""
-    _get_store_or_404(db, store_id)
+    get_store_or_404(db, store_id)
 
     filters = [Product.store_id == store_id]
     if search is not None and search.strip():
@@ -174,7 +145,7 @@ def get_product(
     db: Session = Depends(get_db),
 ) -> Product:
     """Retrieve a single product belonging to the specified store."""
-    return _get_store_product_or_404(db, store_id, product_id)
+    return get_store_product_or_404(db, store_id, product_id)
 
 
 @router.patch("/{product_id}", response_model=ProductResponse)
@@ -185,7 +156,7 @@ def update_product(
     db: Session = Depends(get_db),
 ) -> Product:
     """Partially update an existing product belonging to the specified store."""
-    product = _get_store_product_or_404(db, store_id, product_id)
+    product = get_store_product_or_404(db, store_id, product_id)
 
     if "sku" in payload.model_fields_set and payload.sku is not None and payload.sku != product.sku:
         duplicate = db.scalar(
@@ -224,7 +195,7 @@ def deactivate_product(
     db: Session = Depends(get_db),
 ) -> Product:
     """Soft-delete (deactivate) a product without removing historical records."""
-    product = _get_store_product_or_404(db, store_id, product_id)
+    product = get_store_product_or_404(db, store_id, product_id)
     if product.is_active:
         product.is_active = False
         db.commit()
