@@ -1,8 +1,14 @@
 import os
 from datetime import datetime, timezone
+from typing import Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from app.database import get_db
 
 APP_NAME = "KartAI Commerce Bridge API"
 APP_VERSION = "0.1.0"
@@ -32,6 +38,7 @@ def read_root() -> dict[str, str]:
         "service": "kartai-commerce-bridge-backend",
         "version": APP_VERSION,
         "health": "/health",
+        "db_health": "/health/db",
         "docs": "/docs",
     }
 
@@ -43,5 +50,30 @@ def health_check() -> dict[str, str]:
         "status": "ok",
         "service": "kartai-commerce-bridge-backend",
         "version": APP_VERSION,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/health/db")
+def database_health_check(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """Verify PostgreSQL connectivity by executing SELECT 1."""
+    try:
+        result = db.execute(text("SELECT 1")).scalar_one()
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database connectivity check failed.",
+        ) from exc
+
+    if result != 1:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unexpected database connectivity response.",
+        )
+
+    return {
+        "status": "ok",
+        "database": "connected",
+        "check": result,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
