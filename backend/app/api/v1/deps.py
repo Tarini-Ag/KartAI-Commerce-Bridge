@@ -8,6 +8,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.customer import Customer
 from app.models.product import Product
 from app.models.store import Store
 
@@ -46,3 +47,23 @@ def get_store_product_or_404(
             detail="Product not found.",
         )
     return product
+
+
+def get_store_customer_or_404(
+    db: Session,
+    store_id: uuid.UUID,
+    customer_id: uuid.UUID,
+) -> Customer:
+    """Return a Customer scoped to store_id or raise 404."""
+    customer = db.scalar(
+        select(Customer).where(
+            Customer.id == customer_id,
+            Customer.store_id == store_id,
+        )
+    )
+    if customer is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Customer not found.",
+        )
+    return customer

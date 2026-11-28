@@ -11,7 +11,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import escape_like, get_store_or_404
+from app.api.v1.deps import escape_like, get_store_customer_or_404, get_store_or_404
 from app.db import get_db
 from app.models.customer import Customer
 from app.schemas.customer import (
@@ -22,25 +22,6 @@ from app.schemas.customer import (
 )
 
 router = APIRouter(prefix="/customers", tags=["customers"])
-
-
-def _get_store_customer_or_404(
-    db: Session,
-    store_id: uuid.UUID,
-    customer_id: uuid.UUID,
-) -> Customer:
-    customer = db.scalar(
-        select(Customer).where(
-            Customer.id == customer_id,
-            Customer.store_id == store_id,
-        )
-    )
-    if customer is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Customer not found.",
-        )
-    return customer
 
 
 def _ensure_unique_customer_identifiers(
@@ -225,7 +206,7 @@ def get_customer(
     db: Session = Depends(get_db),
 ) -> Customer:
     """Retrieve a single customer belonging to the specified store."""
-    return _get_store_customer_or_404(db, store_id, customer_id)
+    return get_store_customer_or_404(db, store_id, customer_id)
 
 
 @router.patch("/{customer_id}", response_model=CustomerResponse)
@@ -236,7 +217,7 @@ def update_customer(
     db: Session = Depends(get_db),
 ) -> Customer:
     """Partially update an existing customer within the specified store."""
-    customer = _get_store_customer_or_404(db, store_id, customer_id)
+    customer = get_store_customer_or_404(db, store_id, customer_id)
 
     check_phone = (
         payload.phone
@@ -299,7 +280,7 @@ def delete_customer(
     db: Session = Depends(get_db),
 ) -> None:
     """Block physical deletion because customers lacks an active/soft-delete column."""
-    _get_store_customer_or_404(db, store_id, customer_id)
+    get_store_customer_or_404(db, store_id, customer_id)
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail=(
