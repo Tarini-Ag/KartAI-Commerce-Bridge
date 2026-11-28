@@ -1,84 +1,12 @@
-"""Database engine and session configuration using SQLAlchemy 2.x and Psycopg 3."""
+"""Compatibility shim re-exporting database primitives from app.db."""
 
-from __future__ import annotations
+from app.db import Base, SessionLocal, engine, get_database_url, get_db, get_engine
 
-import os
-from collections.abc import Generator
-from pathlib import Path
-
-from dotenv import load_dotenv
-from fastapi import HTTPException, status
-from sqlalchemy import Engine, create_engine
-from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
-
-BACKEND_ROOT = Path(__file__).resolve().parent.parent
-ENV_FILE = BACKEND_ROOT / ".env"
-
-# Load local backend/.env without overriding already-set process environment variables.
-load_dotenv(dotenv_path=ENV_FILE)
-
-
-class Base(DeclarativeBase):
-    """Base declarative class for future ORM models."""
-
-
-def _normalize_database_url(raw_url: str) -> str:
-    """Normalize PostgreSQL URLs to use the SQLAlchemy Psycopg 3 dialect."""
-    cleaned = raw_url.strip()
-    if cleaned.startswith("postgres://"):
-        return f"postgresql+psycopg://{cleaned.removeprefix('postgres://')}"
-    if cleaned.startswith("postgresql://"):
-        return f"postgresql+psycopg://{cleaned.removeprefix('postgresql://')}"
-    return cleaned
-
-
-def _build_engine() -> Engine | None:
-    raw_url = os.getenv("DATABASE_URL")
-    if not raw_url or not raw_url.strip():
-        return None
-    normalized_url = _normalize_database_url(raw_url)
-    return create_engine(
-        normalized_url,
-        pool_pre_ping=True,
-        connect_args={"sslmode": "require"},
-    )
-
-
-engine: Engine | None = _build_engine()
-SessionLocal = sessionmaker(
-    bind=engine,
-    autocommit=False,
-    autoflush=False,
-    expire_on_commit=False,
-)
-
-
-def get_engine() -> Engine:
-    """Return the configured SQLAlchemy engine, initializing from env if needed."""
-    global engine
-    if engine is None:
-        load_dotenv(dotenv_path=ENV_FILE)
-        engine = _build_engine()
-        if engine is not None:
-            SessionLocal.configure(bind=engine)
-    if engine is None:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Database connection is not configured.",
-        )
-    return engine
-
-
-def get_db() -> Generator[Session, None, None]:
-    """Yield a managed SQLAlchemy session and close it after request completion."""
-    active_engine = get_engine()
-    db = Session(
-        bind=active_engine,
-        autocommit=False,
-        autoflush=False,
-        expire_on_commit=False,
-    )
-    try:
-        yield db
-    finally:
-        db.close()
+__all__ = [
+    "Base",
+    "SessionLocal",
+    "engine",
+    "get_database_url",
+    "get_db",
+    "get_engine",
+]
