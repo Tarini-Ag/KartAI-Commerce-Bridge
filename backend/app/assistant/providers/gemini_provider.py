@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 from collections.abc import Sequence
 from copy import deepcopy
 from typing import Any
@@ -15,6 +17,7 @@ from google.genai import errors as genai_errors
 from app.assistant.config import GeminiSettings, get_gemini_settings
 from app.assistant.permissions import (
     AssistantConfigurationError,
+    AssistantError,
     AssistantProviderError,
     AssistantProviderRateLimitError,
     AssistantProviderTimeoutError,
@@ -22,6 +25,167 @@ from app.assistant.permissions import (
 from app.assistant.providers.base import ProviderToolCall, ProviderTurnResult
 from app.assistant.registry import ToolDefinition, list_tools_for_role
 from app.assistant.schemas import AssistantRole
+
+logger = logging.getLogger(__name__)
+
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"([?&](?:key|api_key)=)[^&\s\"']+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"(Bearer\s+)[^\s\"']+", re.IGNORECASE), r"\1[REDACTED]"),
+    (re.compile(r"\b(?:AIza|sk-)[0-9A-Za-z_-]{8,}\b"), "[REDACTED]"),
+)
+
+
+def _sanitize_provider_message(raw: str | None) -> str:
+    """Scrub any accidental credentials or query keys from provider error text."""
+    if not raw:
+        return "No provider error message supplied."
+    cleaned = raw.strip()
+    for pattern, replacement in _SECRET_PATTERNS:
+        cleaned = pattern.sub(replacement, cleaned)
+    if len(cleaned) > 500:
+        return f"{cleaned[:497]}..."
+    return cleaned
+
+
+def _extract_api_error_details(
+    exc: genai_errors.APIError,
+) -> tuple[int | None, str | None, str]:
+    raw_code = getattr(exc, "code", None)
+    code = raw_code if isinstance(raw_code, int) else None
+
+    raw_status = getattr(exc, "status", None)
+    provider_status = raw_status.strip() if isinstance(raw_status, str) and raw_status.strip() else None
+
+    raw_message = getattr(exc, "message", None)
+    if not isinstance(raw_message, str) or not raw_message.strip():
+        details = getattr(exc, "details", None)
+        if isinstance(details, dict):
+            nested = details.get("error") if isinstance(details.get("error"), dict) else details
+            candidate = nested.get("message") if isinstance(nested, dict) else None
+            raw_message = candidate if isinstance(candidate, str) else None
+    if not isinstance(raw_message, str) or not raw_message.strip():
+        raw_message = provider_status or f"Gemini APIError (HTTP {code})" if code else "Gemini APIError"
+
+    return code, provider_status, _sanitize_provider_message(raw_message)
+
+
+def _classify_gemini_api_error(
+    *,
+    code: int | None,
+    provider_status: str | None,
+    provider_message: str,
+    model: str,
+) -> tuple[type[AssistantError], str, str]:
+    """Map Gemini APIError metadata into domain exception, log category, and safe message."""
+    lower_msg = provider_message.lower()
+    upper_status = (provider_status or "").upper()
+
+    if code in (408, 504) or upper_status == "DEADLINE_EXCEEDED" or "timed out" in lower_msg:
+        return (
+            AssistantProviderTimeoutError,
+            "timeout",
+            "The AI assistant timed out while waiting for Gemini.",
+        )
+
+    if code == 429 or upper_status == "RESOURCE_EXHAUSTED" or "rate limit" in lower_msg or "too many requests" in lower_msg:
+        if any(token in lower_msg for token in ("quota", "billing", "exceeded")):
+            return (
+                AssistantProviderRateLimitError,
+                "quota_exceeded",
+                "Gemini API quota exceeded. Please check quota/billing or try again later.",
+            )
+        return (
+            AssistantProviderRateLimitError,
+            "rate_limit",
+            "The AI assistant is temporarily rate-limited. Please try again shortly.",
+        )
+
+    if any(token in lower_msg for token in ("billing", "payment", "account is suspended")):
+        return (
+            AssistantConfigurationError,
+            "billing",
+            "Gemini billing or account access error. Verify project billing configuration.",
+        )
+
+    if (
+        code == 404
+        or upper_status == "NOT_FOUND"
+        or (
+            "model" in lower_msg
+            and any(
+                token in lower_msg
+                for token in ("not found", "not supported", "does not exist", "unknown model")
+            )
+        )
+    ):
+        return (
+            AssistantConfigurationError,
+            "model_not_found",
+            f"Configured Gemini model '{model}' was not found or is not supported.",
+        )
+
+    if (
+        code in (401, 403)
+        or upper_status in {"UNAUTHENTICATED", "PERMISSION_DENIED"}
+        or any(
+            token in lower_msg
+            for token in ("api key", "api_key_invalid", "unauthorized", "unauthenticated", "invalid key")
+        )
+    ):
+        return (
+            AssistantConfigurationError,
+            "authentication",
+            "Gemini authentication failed. Verify GEMINI_API_KEY configuration.",
+        )
+
+    if (
+        code in (500, 502, 503)
+        or upper_status in {"UNAVAILABLE", "INTERNAL"}
+        or any(
+            token in lower_msg
+            for token in ("service unavailable", "temporarily unavailable", "overloaded", "high demand")
+        )
+    ):
+        status_note = f" (HTTP {code})" if code is not None else ""
+        return (
+            AssistantProviderError,
+            "service_unavailable",
+            f"Gemini service is temporarily unavailable{status_note}. Please try again shortly.",
+        )
+
+    status_note = f" (HTTP {code})" if code is not None else ""
+    return (
+        AssistantProviderError,
+        "provider_api_error",
+        f"Gemini provider failed{status_note} while generating a response.",
+    )
+
+
+def _log_gemini_failure(
+    *,
+    model: str,
+    http_status: int | None,
+    provider_status: str | None,
+    error_category: str,
+    provider_message: str,
+) -> None:
+    """Emit structured server-side logs without secrets, headers, or customer data."""
+    logger.error(
+        "Gemini request failed category=%s http_status=%s provider_status=%s model=%s message=%s",
+        error_category,
+        http_status,
+        provider_status or "none",
+        model,
+        provider_message,
+        extra={
+            "provider": "gemini",
+            "model": model,
+            "http_status": http_status,
+            "provider_status": provider_status,
+            "error_category": error_category,
+            "provider_message": provider_message,
+        },
+    )
 
 
 def build_gemini_function_tool(tool: ToolDefinition) -> dict[str, Any]:
@@ -230,36 +394,70 @@ class GeminiInteractionsProvider:
                 timeout=self._settings.timeout_seconds,
             )
         except (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException) as exc:
+            sanitized_msg = _sanitize_provider_message(str(exc) or "Request timed out.")
+            _log_gemini_failure(
+                model=self._settings.model,
+                http_status=504,
+                provider_status="DEADLINE_EXCEEDED",
+                error_category="timeout",
+                provider_message=sanitized_msg,
+            )
             raise AssistantProviderTimeoutError(
                 "The AI assistant timed out while waiting for Gemini."
             ) from exc
         except httpx.RequestError as exc:
+            sanitized_msg = _sanitize_provider_message(
+                f"{type(exc).__name__}: {exc}"
+            )
+            _log_gemini_failure(
+                model=self._settings.model,
+                http_status=None,
+                provider_status="NETWORK_ERROR",
+                error_category="network_error",
+                provider_message=sanitized_msg,
+            )
             raise AssistantProviderError(
                 "Unable to reach Gemini service."
             ) from exc
         except genai_errors.APIError as exc:
-            code = getattr(exc, "code", None)
-            if code in (401, 403):
-                raise AssistantConfigurationError(
-                    "Gemini authentication failed. Verify GEMINI_API_KEY configuration."
-                ) from exc
-            if code == 429:
-                raise AssistantProviderRateLimitError(
-                    "The AI assistant is temporarily rate-limited. Please try again shortly."
-                ) from exc
-            if code in (408, 504):
-                raise AssistantProviderTimeoutError(
-                    "The AI assistant timed out while waiting for Gemini."
-                ) from exc
-            raise AssistantProviderError(
-                "Gemini provider failed to generate a response."
-            ) from exc
+            code, provider_status, provider_message = _extract_api_error_details(exc)
+            exc_cls, error_category, safe_message = _classify_gemini_api_error(
+                code=code,
+                provider_status=provider_status,
+                provider_message=provider_message,
+                model=self._settings.model,
+            )
+            _log_gemini_failure(
+                model=self._settings.model,
+                http_status=code,
+                provider_status=provider_status,
+                error_category=error_category,
+                provider_message=provider_message,
+            )
+            raise exc_cls(safe_message) from exc
         except Exception as exc:  # noqa: BLE001
+            sanitized_msg = _sanitize_provider_message(
+                f"{type(exc).__name__}: {exc}"
+            )
+            _log_gemini_failure(
+                model=self._settings.model,
+                http_status=None,
+                provider_status="UNEXPECTED_ERROR",
+                error_category="unexpected_error",
+                provider_message=sanitized_msg,
+            )
             raise AssistantProviderError(
                 "Gemini provider failed unexpectedly while generating a response."
             ) from exc
 
         if getattr(interaction, "status", None) == "failed":
+            _log_gemini_failure(
+                model=self._settings.model,
+                http_status=None,
+                provider_status="failed",
+                error_category="interaction_failed",
+                provider_message="Gemini interaction returned status='failed'.",
+            )
             raise AssistantProviderError(
                 "Gemini interaction failed to complete."
             )

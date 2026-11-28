@@ -162,39 +162,37 @@ def _upsert_checkout_customer(
     return customer
 
 
-@router.post(
-    "/checkout",
-    response_model=StorefrontCheckoutResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-def storefront_checkout(
+def execute_storefront_checkout(
+    db: Session,
+    *,
+    store_id: uuid.UUID,
     payload: StorefrontCheckoutRequest,
-    response: Response,
-    db: Session = Depends(get_db),
-) -> StorefrontCheckoutResponse:
-    """Place an idempotent storefront order in the configured local demo store."""
-    store = resolve_configured_demo_store(db)
+    channel_id: uuid.UUID | None = None,
+    conversation_id: uuid.UUID | None = None,
+) -> tuple[StorefrontCheckoutResponse, bool]:
+    """Execute idempotent storefront checkout and return (response, created_new_order)."""
     order_number = _checkout_order_number(payload.checkout_token)
     delivery_note = _format_delivery_note(payload.delivery_address)
 
     existing = _find_existing_checkout_order(
         db,
-        store_id=store.id,
+        store_id=store_id,
         order_number=order_number,
     )
     if existing is not None:
         _assert_checkout_payload_matches(existing, payload, delivery_note)
-        response.status_code = status.HTTP_200_OK
-        return _to_checkout_response(existing)
+        return _to_checkout_response(existing), False
 
     # Single atomic transaction across customer upsert, inventory locking, and order creation;
     # retry once on concurrent unique-constraint collision to serve idempotent replay or 409.
     for attempt in range(2):
         try:
-            customer = _upsert_checkout_customer(db, store_id=store.id, payload=payload)
+            customer = _upsert_checkout_customer(db, store_id=store_id, payload=payload)
             order_payload = OrderCreate(
-                store_id=store.id,
+                store_id=store_id,
                 customer_id=customer.id,
+                channel_id=channel_id,
+                conversation_id=conversation_id,
                 order_number=order_number,
                 notes=delivery_note,
                 items=[
@@ -212,7 +210,7 @@ def storefront_checkout(
 
             loaded_order = _find_existing_checkout_order(
                 db,
-                store_id=store.id,
+                store_id=store_id,
                 order_number=created_order.order_number,
             )
             if loaded_order is None:
@@ -220,41 +218,39 @@ def storefront_checkout(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                     detail="Order was created but could not be reloaded.",
                 )
-            return _to_checkout_response(loaded_order)
+            return _to_checkout_response(loaded_order), True
         except HTTPException as exc:
             db.rollback()
             # Map order_number conflict raised before flush into idempotent replay / payload check.
             if exc.status_code == status.HTTP_409_CONFLICT:
                 concurrent_order = _find_existing_checkout_order(
                     db,
-                    store_id=store.id,
+                    store_id=store_id,
                     order_number=order_number,
                 )
                 if concurrent_order is not None:
                     _assert_checkout_payload_matches(
                         concurrent_order, payload, delivery_note
                     )
-                    response.status_code = status.HTTP_200_OK
-                    return _to_checkout_response(concurrent_order)
+                    return _to_checkout_response(concurrent_order), False
             raise
         except IntegrityError as exc:
             db.rollback()
             concurrent_order = _find_existing_checkout_order(
                 db,
-                store_id=store.id,
+                store_id=store_id,
                 order_number=order_number,
             )
             if concurrent_order is not None:
                 _assert_checkout_payload_matches(
                     concurrent_order, payload, delivery_note
                 )
-                response.status_code = status.HTTP_200_OK
-                return _to_checkout_response(concurrent_order)
+                return _to_checkout_response(concurrent_order), False
 
             if attempt == 0:
                 existing_phone_customer = db.scalar(
                     select(Customer.id).where(
-                        Customer.store_id == store.id,
+                        Customer.store_id == store_id,
                         Customer.phone == payload.phone,
                     )
                 )
@@ -270,3 +266,25 @@ def storefront_checkout(
         status_code=status.HTTP_409_CONFLICT,
         detail="Checkout conflicted with a concurrent request.",
     )
+
+
+@router.post(
+    "/checkout",
+    response_model=StorefrontCheckoutResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def storefront_checkout(
+    payload: StorefrontCheckoutRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> StorefrontCheckoutResponse:
+    """Place an idempotent storefront order in the configured local demo store."""
+    store = resolve_configured_demo_store(db)
+    checkout_result, created = execute_storefront_checkout(
+        db,
+        store_id=store.id,
+        payload=payload,
+    )
+    if not created:
+        response.status_code = status.HTTP_200_OK
+    return checkout_result

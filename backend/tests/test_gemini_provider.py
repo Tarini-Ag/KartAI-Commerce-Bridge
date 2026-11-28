@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import Generator
 from datetime import datetime, timezone
@@ -460,43 +461,138 @@ async def test_gemini_invalid_arguments_and_unauthorized_tools(
 async def test_gemini_provider_errors_and_timeouts(
     db_session: Session,
     gemini_store: dict[str, uuid.UUID],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    settings = GeminiSettings(api_key="AIza-dummy", model="gemini-3.8-flash")  # type: ignore[arg-type]
+    secret_key = "AIzaTestSecretKeyDoNotLog12345"
+    settings = GeminiSettings(api_key=secret_key, model="gemini-3.8-flash")  # type: ignore[arg-type]
     ctx = AssistantContext(store_id=gemini_store["store_id"], role="buyer")
 
-    # Timeout
+    caplog.set_level(logging.ERROR, logger="app.assistant.providers.gemini_provider")
+
+    # 1. Timeout preserves cause and logs structured metadata
+    caplog.clear()
+    timeout_err = asyncio.TimeoutError("socket wait timed out")
     timeout_provider = GeminiInteractionsProvider(
         settings=settings,
-        client=FakeGeminiClient([asyncio.TimeoutError()]),  # type: ignore[arg-type]
+        client=FakeGeminiClient([timeout_err]),  # type: ignore[arg-type]
     )
-    with pytest.raises(AssistantProviderTimeoutError):
-        await run_assistant_turn(db=db_session, context=ctx, user_message="Hi", provider=timeout_provider)
+    with pytest.raises(AssistantProviderTimeoutError) as timeout_exc:
+        await run_assistant_turn(
+            db=db_session,
+            context=ctx,
+            user_message="CustomerPhone9876543210 Hi",
+            provider=timeout_provider,
+        )
+    assert timeout_exc.value.__cause__ is timeout_err
+    assert len(caplog.records) == 1
+    rec = caplog.records[0]
+    assert rec.model == "gemini-3.8-flash"
+    assert rec.http_status == 504
+    assert rec.error_category == "timeout"
+    assert secret_key not in rec.getMessage()
+    assert "CustomerPhone9876543210" not in rec.getMessage()
 
-    # Rate limit (429)
+    # 2. Rate limit (429) vs Quota exceeded (429)
+    caplog.clear()
+    rate_err = genai_errors.APIError(
+        429,
+        {"error": {"status": "RESOURCE_EXHAUSTED", "message": "Too many requests; rate limit hit."}},
+    )
     rate_provider = GeminiInteractionsProvider(
         settings=settings,
-        client=FakeGeminiClient([genai_errors.APIError(429, {"error": {"message": "Quota"}})]),  # type: ignore[arg-type]
+        client=FakeGeminiClient([rate_err]),  # type: ignore[arg-type]
     )
-    with pytest.raises(AssistantProviderRateLimitError):
+    with pytest.raises(AssistantProviderRateLimitError) as rate_exc:
         await run_assistant_turn(db=db_session, context=ctx, user_message="Hi", provider=rate_provider)
+    assert rate_exc.value.__cause__ is rate_err
+    assert caplog.records[-1].http_status == 429
+    assert caplog.records[-1].error_category == "rate_limit"
 
-    # Auth error (401)
+    caplog.clear()
+    quota_err = genai_errors.APIError(
+        429,
+        {"error": {"status": "RESOURCE_EXHAUSTED", "message": "You exceeded your current quota."}},
+    )
+    quota_provider = GeminiInteractionsProvider(
+        settings=settings,
+        client=FakeGeminiClient([quota_err]),  # type: ignore[arg-type]
+    )
+    with pytest.raises(AssistantProviderRateLimitError) as quota_exc:
+        await run_assistant_turn(db=db_session, context=ctx, user_message="Hi", provider=quota_provider)
+    assert quota_exc.value.__cause__ is quota_err
+    assert "quota" in str(quota_exc.value).lower()
+    assert caplog.records[-1].http_status == 429
+    assert caplog.records[-1].error_category == "quota_exceeded"
+
+    # 3. Auth error (401) & secret scrubbing in provider error messages
+    caplog.clear()
+    auth_err = genai_errors.APIError(
+        401,
+        {
+            "error": {
+                "status": "UNAUTHENTICATED",
+                "message": f"Invalid key ?key={secret_key} Bearer {secret_key}",
+            }
+        },
+    )
     auth_provider = GeminiInteractionsProvider(
         settings=settings,
-        client=FakeGeminiClient([genai_errors.APIError(401, {"error": {"message": "Unauthorized"}})]),  # type: ignore[arg-type]
+        client=FakeGeminiClient([auth_err]),  # type: ignore[arg-type]
     )
-    with pytest.raises(AssistantConfigurationError):
+    with pytest.raises(AssistantConfigurationError) as auth_exc:
         await run_assistant_turn(db=db_session, context=ctx, user_message="Hi", provider=auth_provider)
+    assert auth_exc.value.__cause__ is auth_err
+    assert caplog.records[-1].http_status == 401
+    assert caplog.records[-1].error_category == "authentication"
+    assert secret_key not in caplog.records[-1].getMessage()
+    assert "[REDACTED]" in caplog.records[-1].provider_message
 
-    # Server / network error
+    # 4. Model not found (404)
+    caplog.clear()
+    model_err = genai_errors.APIError(
+        404,
+        {"error": {"status": "NOT_FOUND", "message": "models/gemini-3.8-flash is not found"}},
+    )
+    model_provider = GeminiInteractionsProvider(
+        settings=settings,
+        client=FakeGeminiClient([model_err]),  # type: ignore[arg-type]
+    )
+    with pytest.raises(AssistantConfigurationError) as model_exc:
+        await run_assistant_turn(db=db_session, context=ctx, user_message="Hi", provider=model_provider)
+    assert model_exc.value.__cause__ is model_err
+    assert "not found" in str(model_exc.value).lower()
+    assert caplog.records[-1].http_status == 404
+    assert caplog.records[-1].error_category == "model_not_found"
+
+    # 5. Temporary service outage (503 Service Unavailable)
+    caplog.clear()
+    outage_err = genai_errors.APIError(
+        503,
+        {"error": {"status": "UNAVAILABLE", "message": "The model is overloaded. Service Unavailable."}},
+    )
+    outage_provider = GeminiInteractionsProvider(
+        settings=settings,
+        client=FakeGeminiClient([outage_err]),  # type: ignore[arg-type]
+    )
+    with pytest.raises(AssistantProviderError) as outage_exc:
+        await run_assistant_turn(db=db_session, context=ctx, user_message="Hi", provider=outage_provider)
+    assert outage_exc.value.__cause__ is outage_err
+    assert "HTTP 503" in str(outage_exc.value)
+    assert caplog.records[-1].http_status == 503
+    assert caplog.records[-1].error_category == "service_unavailable"
+    assert caplog.records[-1].model == "gemini-3.8-flash"
+    assert "Service Unavailable" in caplog.records[-1].provider_message
+
+    # 6. Network error & failed interaction status
+    net_err = httpx.ConnectError("Network unreachable")
     net_provider = GeminiInteractionsProvider(
         settings=settings,
-        client=FakeGeminiClient([httpx.ConnectError("Network unreachable")]),  # type: ignore[arg-type]
+        client=FakeGeminiClient([net_err]),  # type: ignore[arg-type]
     )
-    with pytest.raises(AssistantProviderError):
+    with pytest.raises(AssistantProviderError) as net_exc:
         await run_assistant_turn(db=db_session, context=ctx, user_message="Hi", provider=net_provider)
+    assert net_exc.value.__cause__ is net_err
 
-    # Failed interaction status
     failed_provider = GeminiInteractionsProvider(
         settings=settings,
         client=FakeGeminiClient([_make_text_interaction("", status="failed")]),  # type: ignore[arg-type]

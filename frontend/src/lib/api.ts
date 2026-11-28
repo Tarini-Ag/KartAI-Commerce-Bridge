@@ -19,6 +19,11 @@ import type {
   ProductCreate,
   ProductListResponse,
   ProductUpdate,
+  SellerAssistantChatRequest,
+  SellerAssistantChatResponse,
+  SimulatorConversationDetailResponse,
+  SimulatorConversationListResponse,
+  SimulatorMessageExchangeResponse,
   StockStatus,
   StorefrontCheckoutRequest,
   StorefrontCheckoutResponse,
@@ -394,4 +399,106 @@ export function submitStorefrontCheckout(
     body: payload,
     signal,
   });
+}
+
+export function sendSellerAssistantMessage(
+  payload: SellerAssistantChatRequest,
+  signal?: AbortSignal
+): Promise<SellerAssistantChatResponse> {
+  return requestJson<SellerAssistantChatResponse>(
+    "/api/v1/assistant/seller/chat",
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    }
+  );
+}
+
+export function listWhatsAppSimulatorConversations(
+  storeId: string,
+  signal?: AbortSignal
+): Promise<SimulatorConversationListResponse> {
+  const qs = buildQuery({ store_id: storeId });
+  return requestJson<SimulatorConversationListResponse>(
+    `/api/v1/simulator/whatsapp/conversations${qs}`,
+    { signal }
+  );
+}
+
+export function startWhatsAppSimulatorConversation(
+  payload: { store_id: string; name: string; phone: string },
+  signal?: AbortSignal
+): Promise<SimulatorConversationDetailResponse> {
+  return requestJson<SimulatorConversationDetailResponse>(
+    "/api/v1/simulator/whatsapp/conversations",
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    }
+  );
+}
+
+export function getWhatsAppSimulatorConversation(
+  storeId: string,
+  conversationId: string,
+  signal?: AbortSignal
+): Promise<SimulatorConversationDetailResponse> {
+  const qs = buildQuery({ store_id: storeId });
+  return requestJson<SimulatorConversationDetailResponse>(
+    `/api/v1/simulator/whatsapp/conversations/${conversationId}${qs}`,
+    { signal }
+  );
+}
+
+export function sendWhatsAppSimulatorMessage(
+  conversationId: string,
+  payload: { store_id: string; message: string },
+  signal?: AbortSignal
+): Promise<SimulatorMessageExchangeResponse> {
+  return requestJson<SimulatorMessageExchangeResponse>(
+    `/api/v1/simulator/whatsapp/conversations/${conversationId}/messages`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    }
+  );
+}
+
+export function checkWhatsAppSimulatorStock(
+  conversationId: string,
+  payload: { store_id: string; product_id: string; quantity: number },
+  signal?: AbortSignal
+): Promise<SimulatorMessageExchangeResponse> {
+  return requestJson<SimulatorMessageExchangeResponse>(
+    `/api/v1/simulator/whatsapp/conversations/${conversationId}/check-stock`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    }
+  );
+}
+
+export function confirmWhatsAppSimulatorOrder(
+  conversationId: string,
+  payload: {
+    store_id: string;
+    checkout_token: string;
+    product_id: string;
+    quantity: number;
+    delivery_address: string;
+  },
+  signal?: AbortSignal
+): Promise<SimulatorMessageExchangeResponse> {
+  return requestJson<SimulatorMessageExchangeResponse>(
+    `/api/v1/simulator/whatsapp/conversations/${conversationId}/confirm-order`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    }
+  );
 }
