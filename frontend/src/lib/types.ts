@@ -174,6 +174,39 @@ export interface CustomerUpdate {
 
 export type CustomerListResponse = PaginatedResponse<Customer>;
 
+export interface StorefrontCheckoutItemRequest {
+  product_id: string;
+  quantity: number;
+}
+
+export interface StorefrontCheckoutRequest {
+  checkout_token: string;
+  name: string;
+  phone: string;
+  email?: string | null;
+  delivery_address: string;
+  items: StorefrontCheckoutItemRequest[];
+}
+
+export interface StorefrontCheckoutItemResponse {
+  product_id: string | null;
+  product_name: string;
+  sku: string;
+  unit_price: string | number;
+  quantity: number;
+  line_total: string | number;
+}
+
+export interface StorefrontCheckoutResponse {
+  order_id: string;
+  order_number: string;
+  status: OrderStatus;
+  total_amount: string | number;
+  currency: string;
+  placed_at: string;
+  items: StorefrontCheckoutItemResponse[];
+}
+
 export const ALLOWED_ORDER_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   pending: ["confirmed", "paid", "cancelled"],
   confirmed: ["paid", "fulfilled", "cancelled"],

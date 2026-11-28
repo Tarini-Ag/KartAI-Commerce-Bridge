@@ -28,6 +28,12 @@ from app.schemas.product import (
     ProductResponse,
     ProductUpdate,
 )
+from app.schemas.storefront import (
+    StorefrontCheckoutItemRequest,
+    StorefrontCheckoutItemResponse,
+    StorefrontCheckoutRequest,
+    StorefrontCheckoutResponse,
+)
 
 __all__ = [
     "CustomerCreate",
@@ -50,4 +56,8 @@ __all__ = [
     "ProductResponse",
     "ProductUpdate",
     "StockStatus",
+    "StorefrontCheckoutItemRequest",
+    "StorefrontCheckoutItemResponse",
+    "StorefrontCheckoutRequest",
+    "StorefrontCheckoutResponse",
 ]

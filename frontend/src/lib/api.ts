@@ -20,6 +20,8 @@ import type {
   ProductListResponse,
   ProductUpdate,
   StockStatus,
+  StorefrontCheckoutRequest,
+  StorefrontCheckoutResponse,
 } from "./types";
 
 export const API_URL = (
@@ -380,5 +382,16 @@ export function updateCustomer(
   return requestJson<Customer>(`/api/v1/customers/${customerId}${qs}`, {
     method: "PATCH",
     body: payload,
+  });
+}
+
+export function submitStorefrontCheckout(
+  payload: StorefrontCheckoutRequest,
+  signal?: AbortSignal
+): Promise<StorefrontCheckoutResponse> {
+  return requestJson<StorefrontCheckoutResponse>("/api/v1/storefront/checkout", {
+    method: "POST",
+    body: payload,
+    signal,
   });
 }

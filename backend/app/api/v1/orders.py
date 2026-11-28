@@ -121,22 +121,14 @@ def _validate_optional_store_links(
             )
 
 
-@router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
-def create_order(
+def create_store_order(
+    db: Session,
     payload: OrderCreate,
-    store_id: uuid.UUID | None = Query(
-        default=None,
-        description="Optional store UUID; if provided, must match payload.store_id.",
-    ),
-    db: Session = Depends(get_db),
+    *,
+    commit: bool = True,
+    handle_integrity_error: bool = True,
 ) -> Order:
-    """Create a store-scoped order with server-side pricing and row-locked stock deduction."""
-    if store_id is not None and store_id != payload.store_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Cross-store order creation is forbidden.",
-        )
-
+    """Shared transactional order creation with server-side pricing and inventory locking."""
     try:
         get_store_or_404(db, payload.store_id)
         get_store_customer_or_404(db, payload.store_id, payload.customer_id)
@@ -271,17 +263,43 @@ def create_order(
             items=order_items,
         )
         db.add(order)
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except HTTPException:
         raise
     except IntegrityError as exc:
         db.rollback()
+        if not handle_integrity_error:
+            raise
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Order could not be created due to a conflicting order number or constraint.",
         ) from exc
 
-    return _get_store_order_or_404(db, payload.store_id, order.id)
+    if commit:
+        return _get_store_order_or_404(db, payload.store_id, order.id)
+    return order
+
+
+@router.post("", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
+def create_order(
+    payload: OrderCreate,
+    store_id: uuid.UUID | None = Query(
+        default=None,
+        description="Optional store UUID; if provided, must match payload.store_id.",
+    ),
+    db: Session = Depends(get_db),
+) -> Order:
+    """Create a store-scoped order with server-side pricing and row-locked stock deduction."""
+    if store_id is not None and store_id != payload.store_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-store order creation is forbidden.",
+        )
+
+    return create_store_order(db, payload, commit=True)
 
 
 @router.get("", response_model=OrderListResponse)

@@ -32,13 +32,8 @@ def _is_truthy(value: str | None) -> bool:
     return (value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-@router.get("", response_model=DemoStoreResponse)
-def get_configured_demo_store(db: Session = Depends(get_db)) -> DemoStoreResponse:
-    """Return the single server-configured local demo store when explicitly enabled.
-
-    Disabled in production or whenever ENABLE_DEMO_STORE / DEMO_STORE_ID are unset.
-    Does not accept user-supplied store identifiers or expose any other store.
-    """
+def resolve_configured_demo_store(db: Session) -> Store:
+    """Resolve the active local demo Store when explicitly enabled in non-production."""
     load_dotenv(dotenv_path=ENV_FILE, override=False)
 
     app_env = (os.getenv("APP_ENV") or os.getenv("ENVIRONMENT") or "development").strip().lower()
@@ -80,7 +75,17 @@ def get_configured_demo_store(db: Session = Depends(get_db)) -> DemoStoreRespons
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Configured demo store was not found or is inactive.",
         )
+    return store
 
+
+@router.get("", response_model=DemoStoreResponse)
+def get_configured_demo_store(db: Session = Depends(get_db)) -> DemoStoreResponse:
+    """Return the single server-configured local demo store when explicitly enabled.
+
+    Disabled in production or whenever ENABLE_DEMO_STORE / DEMO_STORE_ID are unset.
+    Does not accept user-supplied store identifiers or expose any other store.
+    """
+    store = resolve_configured_demo_store(db)
     return DemoStoreResponse(
         store_id=store.id,
         name=store.name,

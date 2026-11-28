@@ -1,6 +1,6 @@
+import { Suspense } from "react";
 import type { Metadata, Viewport } from "next";
-import { StoreProvider } from "@/components/StoreProvider";
-import { AppShell } from "@/components/AppShell";
+import { RootShellGate } from "@/components/RootShellGate";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -25,9 +25,9 @@ export default function RootLayout({
   return (
     <html lang="en" className="h-full antialiased">
       <body className="min-h-dvh bg-[#f6f7f9] text-slate-900">
-        <StoreProvider>
-          <AppShell>{children}</AppShell>
-        </StoreProvider>
+        <Suspense fallback={null}>
+          <RootShellGate>{children}</RootShellGate>
+        </Suspense>
       </body>
     </html>
   );

@@ -13,6 +13,13 @@ _PHONE_PATTERN = re.compile(r"^\+?[0-9]{7,15}$")
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
+def clean_required_text(value: str, field_label: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{field_label} cannot be blank.")
+    return cleaned
+
+
 def _clean_optional_text(value: str | None) -> str | None:
     if value is None:
         return None
@@ -20,7 +27,7 @@ def _clean_optional_text(value: str | None) -> str | None:
     return cleaned or None
 
 
-def _normalize_phone(value: str | None) -> str | None:
+def normalize_customer_phone(value: str | None) -> str | None:
     if value is None:
         return None
     stripped = value.strip()
@@ -34,7 +41,7 @@ def _normalize_phone(value: str | None) -> str | None:
     return compact
 
 
-def _normalize_email(value: str | None) -> str | None:
+def normalize_customer_email(value: str | None) -> str | None:
     if value is None:
         return None
     cleaned = value.strip().lower()
@@ -43,6 +50,10 @@ def _normalize_email(value: str | None) -> str | None:
     if len(cleaned) > 320 or not _EMAIL_PATTERN.fullmatch(cleaned):
         raise ValueError("Invalid email address format.")
     return cleaned
+
+
+_normalize_phone = normalize_customer_phone
+_normalize_email = normalize_customer_email
 
 
 class CustomerCreate(BaseModel):
