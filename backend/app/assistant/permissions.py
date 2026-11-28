@@ -21,6 +21,26 @@ class AssistantNotFoundError(AssistantError):
     """Raised when a store, product, or eligible order cannot be found."""
 
 
+class AssistantConfigurationError(AssistantError):
+    """Raised when required assistant provider configuration is missing or invalid."""
+
+
+class AssistantProviderError(AssistantError):
+    """Raised when an external LLM provider returns an error or malformed response."""
+
+
+class AssistantProviderTimeoutError(AssistantProviderError):
+    """Raised when an external LLM provider request times out."""
+
+
+class AssistantProviderRateLimitError(AssistantProviderError):
+    """Raised when an external LLM provider enforces a rate limit."""
+
+
+class AssistantMaxIterationsError(AssistantError):
+    """Raised when assistant tool execution exceeds the configured iteration limit."""
+
+
 ROLE_PERMISSIONS: dict[AssistantRole, frozenset[str]] = {
     "buyer": frozenset(
         {

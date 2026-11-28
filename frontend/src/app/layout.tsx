@@ -1,15 +1,20 @@
 import type { Metadata, Viewport } from "next";
+import { StoreProvider } from "@/components/StoreProvider";
+import { AppShell } from "@/components/AppShell";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Dashboard | KartAI Commerce Bridge",
+  title: {
+    default: "Overview | KartAI Commerce Bridge",
+    template: "%s | KartAI Commerce Bridge",
+  },
   description:
-    "Operations dashboard for KartAI Commerce Bridge — unified omnichannel commerce control plane.",
+    "Seller operations dashboard for KartAI Commerce Bridge — manage catalog, stock, orders, and customers.",
 };
 
 export const viewport: Viewport = {
-  colorScheme: "dark",
-  themeColor: "#07090f",
+  colorScheme: "light",
+  themeColor: "#16181d",
 };
 
 export default function RootLayout({
@@ -19,8 +24,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="h-full antialiased">
-      <body className="min-h-dvh flex flex-col bg-[#07090f] text-slate-100">
-        {children}
+      <body className="min-h-dvh bg-[#f6f7f9] text-slate-900">
+        <StoreProvider>
+          <AppShell>{children}</AppShell>
+        </StoreProvider>
       </body>
     </html>
   );

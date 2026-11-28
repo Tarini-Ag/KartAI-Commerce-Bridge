@@ -1,36 +1,43 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# KartAI Commerce Bridge — Seller Dashboard Frontend
 
-## Getting Started
+Next.js 16 (App Router) + React 19 + TypeScript + Tailwind CSS v4 frontend for the **KartAI Commerce Bridge** seller operations dashboard.
 
-First, run the development server:
+## Routes
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+- `/` — Store overview metrics, daily sales chart, recent orders, and low-stock watchlist
+- `/products` — Store product catalog (search, category/active filters, create, edit, soft-deactivate, details)
+- `/inventory` — Stock tracking (`in_stock` / `low_stock` / `out_of_stock`), filters, quick steppers, adjustments, and stock initialization
+- `/orders` — Order listing, line items, customer context, payment/order status, notes, and validated status transitions
+- `/customers` — Customer directory search, create/edit with phone/email normalization, channel identifiers, and order history
+- `/assistant` — Stage 1 readiness placeholder for AI Assistant
+- `/channels` — Stage 1 readiness placeholder for WhatsApp & Instagram connectors
+- `/settings` — Store UUID context management, API base URL, and live FastAPI + PostgreSQL diagnostics
+
+## Environment Configuration
+
+Copy [`.env.example`](.env.example) to `.env.local` if you need to override the backend URL:
+
+```env
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+`src/lib/api.ts` reads `NEXT_PUBLIC_API_URL` (falling back to `NEXT_PUBLIC_API_BASE_URL` and then `http://127.0.0.1:8000`). Store scope is resolved automatically in local development via `GET /api/v1/demo-store` when enabled on the backend, or configured via the **Connect Store** modal / `/settings`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Development Commands
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Use `npm.cmd` in Windows PowerShell if `.ps1` execution policy blocks `npm`.
 
-## Learn More
+```powershell
+npm.cmd install
+npm.cmd run dev
+```
 
-To learn more about Next.js, take a look at the following resources:
+Open [http://localhost:3000](http://localhost:3000).
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Quality Checks
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```powershell
+.\node_modules\.bin\tsc.cmd --noEmit
+npm.cmd run lint
+npm.cmd run build
+```

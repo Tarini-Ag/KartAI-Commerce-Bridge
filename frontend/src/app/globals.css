@@ -1,16 +1,22 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
-  --background: #07090f;
-  --surface: #0d111a;
-  --surface-elevated: #121826;
-  --border-subtle: #1e293b;
-  --foreground: #f1f5f9;
-  --foreground-muted: #94a3b8;
-  --accent: #38bdf8;
-  --scrollbar-track: #0b0f18;
-  --scrollbar-thumb: #334155;
+  color-scheme: light;
+  --background: #f6f7f9;
+  --surface: #ffffff;
+  --surface-muted: #f1f5f9;
+  --sidebar-bg: #16181d;
+  --sidebar-elevated: #1f2229;
+  --sidebar-border: #282c34;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --foreground: #0f172a;
+  --foreground-muted: #475569;
+  --accent: #dc2626;
+  --accent-hover: #b91c1c;
+  --accent-soft: #fef2f2;
+  --scrollbar-track: #f1f5f9;
+  --scrollbar-thumb: #cbd5e1;
 
   accent-color: var(--accent);
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
@@ -50,15 +56,44 @@ body {
   z-index: 60;
   padding: 0.5rem 0.875rem;
   border-radius: 0.5rem;
-  background-color: #0ea5e9;
-  color: #04101d;
+  background-color: #dc2626;
+  color: #ffffff;
   font-weight: 600;
   font-size: 0.875rem;
 }
 
-:where(a:any-link, button, [tabindex]):focus-visible {
-  outline: 2px solid #38bdf8;
+:where(a:any-link, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid #dc2626;
   outline-offset: 2px;
+}
+
+/* Native modal dialog backdrop & scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgb(15 23 42 / 0.56);
+  backdrop-filter: blur(3px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.app-dialog {
+  margin: auto;
+  max-inline-size: min(94vw, 40rem);
+  inline-size: 100%;
+  max-block-size: min(90dvh, 48rem);
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.875rem;
+  background: var(--surface);
+  color: var(--foreground);
+  box-shadow: 0 24px 48px -12px rgb(15 23 42 / 0.22);
+}
+
+.app-dialog--wide {
+  max-inline-size: min(94vw, 52rem);
 }
 
 /* Mobile modal navigation drawer reset */
@@ -75,29 +110,93 @@ body {
   overflow: visible;
 }
 
-.mobile-drawer::backdrop {
-  background: rgb(2 6 23 / 0.72);
-  backdrop-filter: blur(4px);
-}
-
 .sidebar-scroll {
   overflow-y: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
 
-@supports not (scrollbar-color: auto) {
-  :root::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+/* Responsive data table wrapper with keyboard scrolling and container-based card stacking */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.data-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  background-color: #f8fafc;
+}
+
+@container (width < 640px) {
+  .responsive-stack-table,
+  .responsive-stack-table thead,
+  .responsive-stack-table tbody,
+  .responsive-stack-table tr,
+  .responsive-stack-table th,
+  .responsive-stack-table td {
+    display: block;
   }
 
-  :root::-webkit-scrollbar-track {
-    background: var(--scrollbar-track);
+  .responsive-stack-table thead {
+    display: none;
   }
 
-  :root::-webkit-scrollbar-thumb {
-    background: var(--scrollbar-thumb);
-    border-radius: 9999px;
+  .responsive-stack-table tbody tr {
+    margin-block-end: 0.875rem;
+    border: 1px solid var(--border-subtle);
+    border-radius: 0.75rem;
+    background: var(--surface);
+    padding: 0.75rem 0.875rem;
+  }
+
+  .responsive-stack-table tbody tr:last-child {
+    margin-block-end: 0;
+  }
+
+  .responsive-stack-table tbody th,
+  .responsive-stack-table tbody td {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.4rem 0;
+    border: 0;
+    text-align: right;
+  }
+
+  .responsive-stack-table tbody th {
+    border-bottom: 1px solid #f1f5f9;
+    padding-bottom: 0.55rem;
+    margin-bottom: 0.25rem;
+    text-align: left;
+  }
+
+  .responsive-stack-table tbody td::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--foreground-muted);
+    text-align: left;
+  }
+
+  .responsive-stack-table tbody td[data-actions="true"] {
+    justify-content: flex-end;
+    border-top: 1px solid #f1f5f9;
+    margin-top: 0.25rem;
+    padding-top: 0.6rem;
+  }
+
+  .responsive-stack-table tbody td[data-actions="true"]::before {
+    content: none;
   }
 }
