@@ -1,5 +1,11 @@
 """Pydantic schemas package."""
 
+from app.schemas.customer import (
+    CustomerCreate,
+    CustomerListResponse,
+    CustomerResponse,
+    CustomerUpdate,
+)
 from app.schemas.inventory import (
     InventoryCreate,
     InventoryListResponse,
@@ -15,6 +21,10 @@ from app.schemas.product import (
 )
 
 __all__ = [
+    "CustomerCreate",
+    "CustomerListResponse",
+    "CustomerResponse",
+    "CustomerUpdate",
     "InventoryCreate",
     "InventoryListResponse",
     "InventoryResponse",

@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.v1.deps import get_store_or_404, get_store_product_or_404
+from app.api.v1.deps import escape_like, get_store_or_404, get_store_product_or_404
 from app.db import get_db
 from app.models.product import Product
 from app.schemas.product import (
@@ -21,11 +21,6 @@ from app.schemas.product import (
 )
 
 router = APIRouter(prefix="/products", tags=["products"])
-
-
-def _escape_like(value: str) -> str:
-    """Escape SQL LIKE/ILIKE wildcard characters."""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 @router.post("", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
@@ -110,7 +105,7 @@ def list_products(
 
     filters = [Product.store_id == store_id]
     if search is not None and search.strip():
-        escaped = _escape_like(search.strip())
+        escaped = escape_like(search.strip())
         filters.append(Product.name.ilike(f"%{escaped}%", escape="\\"))
     if category is not None and category.strip():
         filters.append(func.lower(Product.category) == category.strip().lower())

@@ -12,6 +12,11 @@ from app.models.product import Product
 from app.models.store import Store
 
 
+def escape_like(value: str) -> str:
+    """Escape SQL LIKE/ILIKE wildcard characters."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def get_store_or_404(db: Session, store_id: uuid.UUID) -> Store:
     """Return a Store by ID or raise 404."""
     store = db.scalar(select(Store).where(Store.id == store_id))
