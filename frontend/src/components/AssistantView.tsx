@@ -42,6 +42,8 @@ interface ChatMessageItem {
   content: string;
   provider?: string;
   model?: string;
+  assistantMode?: "llm" | "tool_fallback";
+  fallbackReason?: string | null;
   iterations?: number;
   toolCalls?: SellerAssistantToolTrace[];
 }
@@ -117,6 +119,14 @@ function mapAssistantClientError(err: unknown): AssistantErrorState {
         detail:
           err.message ||
           "The AI provider failed to complete the request cleanly. Click Retry to try again.",
+      };
+    }
+    if (err.status === 500) {
+      return {
+        title: "Database-backed fallback error",
+        detail:
+          err.message ||
+          "The database-backed fallback failed while recovering from an upstream provider error.",
       };
     }
     if (err.status === 403 || err.status === 404 || err.status === 422) {
@@ -216,6 +226,8 @@ export function AssistantView() {
               content: response.message,
               provider: response.provider,
               model: response.model,
+              assistantMode: response.assistant_mode ?? "llm",
+              fallbackReason: response.fallback_reason ?? null,
               iterations: response.iterations,
               toolCalls: response.tool_calls,
             },
@@ -454,9 +466,16 @@ export function AssistantView() {
                           : "rounded-bl-sm border border-slate-200 bg-slate-50 text-slate-900"
                       }`}
                     >
-                      <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider opacity-70">
-                        {isUser ? "You (Seller)" : "KartAI Seller Assistant"}
-                      </p>
+                      <div className="mb-1 flex flex-wrap items-center gap-2">
+                        <p className="text-[11px] font-semibold uppercase tracking-wider opacity-70">
+                          {isUser ? "You (Seller)" : "KartAI Seller Assistant"}
+                        </p>
+                        {!isUser && item.assistantMode === "tool_fallback" ? (
+                          <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-900 ring-1 ring-inset ring-amber-600/25">
+                            Database-backed fallback
+                          </span>
+                        ) : null}
+                      </div>
                       <p className="whitespace-pre-wrap break-words">
                         {item.content}
                       </p>
@@ -492,7 +511,9 @@ export function AssistantView() {
 
                     {!isUser && (item.provider || item.model) ? (
                       <p className="mt-1 px-1 text-[11px] text-slate-400">
-                        {item.provider}
+                        {item.assistantMode === "tool_fallback"
+                          ? "Database-backed fallback"
+                          : item.provider}
                         {item.model ? ` · ${item.model}` : ""}
                         {item.iterations
                           ? ` · ${item.iterations} ${

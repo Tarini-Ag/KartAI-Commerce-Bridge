@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 from google import genai
 from google.genai import errors as genai_errors
+from google.genai._gaos.lib import compat_errors as gaos_errors
 
 from app.assistant.config import GeminiSettings, get_gemini_settings
 from app.assistant.permissions import (
@@ -66,6 +67,40 @@ def _extract_api_error_details(
             raw_message = candidate if isinstance(candidate, str) else None
     if not isinstance(raw_message, str) or not raw_message.strip():
         raw_message = provider_status or f"Gemini APIError (HTTP {code})" if code else "Gemini APIError"
+
+    return code, provider_status, _sanitize_provider_message(raw_message)
+
+
+def _extract_gaos_api_error_details(
+    exc: gaos_errors.APIError,
+) -> tuple[int | None, str | None, str]:
+    raw_code = getattr(exc, "status_code", None)
+    code = raw_code if isinstance(raw_code, int) else None
+
+    provider_status: str | None = None
+    raw_message: str | None = None
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        nested = body.get("error") if isinstance(body.get("error"), dict) else body
+        if isinstance(nested, dict):
+            candidate_status = nested.get("status") or nested.get("code")
+            if isinstance(candidate_status, str) and candidate_status.strip():
+                provider_status = candidate_status.strip()
+            candidate_msg = nested.get("message")
+            if isinstance(candidate_msg, str) and candidate_msg.strip():
+                raw_message = candidate_msg
+
+    if not raw_message:
+        msg_attr = getattr(exc, "message", None)
+        if isinstance(msg_attr, str) and msg_attr.strip():
+            raw_message = msg_attr
+        elif str(exc).strip():
+            raw_message = str(exc)
+        else:
+            raw_message = (
+                provider_status
+                or (f"Gemini APIError (HTTP {code})" if code else "Gemini APIError")
+            )
 
     return code, provider_status, _sanitize_provider_message(raw_message)
 
@@ -379,6 +414,12 @@ class GeminiInteractionsProvider:
                     "jitter": 0.0,
                     "http_status_codes": [599],
                 }
+            else:
+                # Avoid retrying 429 rate-limit/quota errors into a misleading 30s 504 timeout.
+                http_options["retry_options"] = {
+                    "attempts": 2,
+                    "http_status_codes": [408, 500, 502, 503, 504],
+                }
             self._client = genai.Client(
                 api_key=self._settings.api_key.get_secret_value(),
                 http_options=http_options,
@@ -416,7 +457,12 @@ class GeminiInteractionsProvider:
                 ),
                 timeout=self._settings.timeout_seconds,
             )
-        except (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException) as exc:
+        except (
+            asyncio.TimeoutError,
+            TimeoutError,
+            httpx.TimeoutException,
+            gaos_errors.APITimeoutError,
+        ) as exc:
             latency_ms = int(round((time.perf_counter() - started) * 1000))
             sanitized_msg = _sanitize_provider_message(str(exc) or "Request timed out.")
             _log_gemini_failure(
@@ -430,7 +476,7 @@ class GeminiInteractionsProvider:
             raise AssistantProviderTimeoutError(
                 "The AI assistant timed out while waiting for Gemini."
             ) from exc
-        except httpx.RequestError as exc:
+        except (httpx.RequestError, gaos_errors.APIConnectionError) as exc:
             latency_ms = int(round((time.perf_counter() - started) * 1000))
             sanitized_msg = _sanitize_provider_message(
                 f"{type(exc).__name__}: {exc}"
@@ -446,9 +492,12 @@ class GeminiInteractionsProvider:
             raise AssistantProviderError(
                 "Unable to reach Gemini service."
             ) from exc
-        except genai_errors.APIError as exc:
+        except (genai_errors.APIError, gaos_errors.APIError) as exc:
             latency_ms = int(round((time.perf_counter() - started) * 1000))
-            code, provider_status, provider_message = _extract_api_error_details(exc)
+            if isinstance(exc, gaos_errors.APIError):
+                code, provider_status, provider_message = _extract_gaos_api_error_details(exc)
+            else:
+                code, provider_status, provider_message = _extract_api_error_details(exc)
             exc_cls, error_category, safe_message = _classify_gemini_api_error(
                 code=code,
                 provider_status=provider_status,

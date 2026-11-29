@@ -7,23 +7,26 @@ import logging
 import re
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload
 
 from app.api.v1.demo import resolve_configured_demo_store
+from app.api.v1.deps import escape_like
 from app.api.v1.storefront import execute_storefront_checkout
 from app.db import get_db
 from app.models.channel import Channel
 from app.models.conversation import Conversation
 from app.models.customer import Customer
+from app.models.inventory import Inventory
 from app.models.message import Message
 from app.models.product import Product
+from app.models.store import Store
 from app.schemas.storefront import (
     StorefrontCheckoutItemRequest,
     StorefrontCheckoutRequest,
@@ -110,18 +113,22 @@ def _resolve_simulator_provider(provider_override: Any) -> tuple[Any, float]:
     return None, timeout_seconds
 
 
-def _ensure_demo_store_match(db: Session, requested_store_id: uuid.UUID) -> uuid.UUID:
+def _ensure_demo_store_match(db: Session, requested_store_id: uuid.UUID) -> Store:
     demo_store = resolve_configured_demo_store(db)
     if requested_store_id != demo_store.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="WhatsApp Simulator access is restricted to the configured demo store.",
         )
-    return demo_store.id
+    return demo_store
+
+
+def _simulator_channel_external_id(store_id: uuid.UUID) -> str:
+    return f"whatsapp-sim-{store_id}"
 
 
 def _get_or_create_demo_whatsapp_channel(db: Session, store_id: uuid.UUID) -> Channel:
-    external_id = f"whatsapp-sim-{store_id}"
+    external_id = _simulator_channel_external_id(store_id)
     channel = db.scalar(
         select(Channel).where(
             Channel.provider == "whatsapp",
@@ -182,9 +189,13 @@ def _upsert_simulator_customer(
         )
 
     if customer is not None:
-        customer.name = name
+        changed = False
+        if customer.name != name:
+            customer.name = name
+            changed = True
         if customer.phone is None:
             customer.phone = phone
+            changed = True
         if customer.whatsapp_id is None and wa_digits:
             taken = db.scalar(
                 select(Customer.id).where(
@@ -195,10 +206,14 @@ def _upsert_simulator_customer(
             )
             if taken is None:
                 customer.whatsapp_id = wa_digits
+                changed = True
         merged_meta = dict(customer.metadata_json or {})
-        merged_meta.setdefault("source", "whatsapp_simulator_demo")
-        customer.metadata_json = merged_meta
-        db.flush()
+        if "source" not in merged_meta:
+            merged_meta["source"] = "whatsapp_simulator_demo"
+            customer.metadata_json = merged_meta
+            changed = True
+        if changed:
+            db.flush()
         return customer
 
     wa_id_to_use: str | None = wa_digits or None
@@ -228,16 +243,20 @@ def _load_conversation_or_404(
     db: Session,
     *,
     store_id: uuid.UUID,
-    channel_id: uuid.UUID,
     conversation_id: uuid.UUID,
 ) -> Conversation:
+    """Load simulator conversation + customer + channel in one JOIN without pulling all messages."""
+    external_id = _simulator_channel_external_id(store_id)
     conversation = db.scalar(
         select(Conversation)
-        .options(selectinload(Conversation.customer), selectinload(Conversation.messages))
+        .join(Channel, Conversation.channel_id == Channel.id)
+        .options(joinedload(Conversation.customer), joinedload(Conversation.channel))
         .where(
             Conversation.id == conversation_id,
             Conversation.store_id == store_id,
-            Conversation.channel_id == channel_id,
+            Channel.store_id == store_id,
+            Channel.provider == "whatsapp",
+            Channel.external_account_id == external_id,
         )
     )
     if conversation is None:
@@ -248,28 +267,50 @@ def _load_conversation_or_404(
     return conversation
 
 
-def _sorted_messages(conversation: Conversation) -> list[Message]:
-    return sorted(
-        conversation.messages,
-        key=lambda m: (m.sent_at, m.created_at, str(m.id)),
-    )
+def _truncate_preview(raw_body: str | None) -> str | None:
+    if raw_body and len(raw_body) > 120:
+        return f"{raw_body[:117]}..."
+    return raw_body
 
 
-def _to_conversation_summary(conversation: Conversation) -> SimulatorConversationSummary:
-    ordered = _sorted_messages(conversation)
-    last_preview = ordered[-1].body if ordered else None
-    if last_preview and len(last_preview) > 120:
-        last_preview = f"{last_preview[:117]}..."
-
+def _build_conversation_summary(
+    conversation: Conversation,
+    *,
+    customer: Customer | None = None,
+    last_message_preview: str | None = None,
+) -> SimulatorConversationSummary:
+    resolved_customer = customer if customer is not None else conversation.customer
     return SimulatorConversationSummary(
         id=conversation.id,
         store_id=conversation.store_id,
         channel_id=conversation.channel_id,
-        customer=SimulatorCustomerSummary.model_validate(conversation.customer),
+        customer=SimulatorCustomerSummary.model_validate(resolved_customer),
         status=conversation.status,
         last_message_at=conversation.last_message_at,
-        last_message_preview=last_preview,
+        last_message_preview=_truncate_preview(last_message_preview),
         created_at=conversation.created_at,
+    )
+
+
+def _fetch_latest_message_preview(db: Session, conversation_id: uuid.UUID) -> str | None:
+    return db.scalar(
+        select(Message.body)
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.sent_at.desc(), Message.created_at.desc(), Message.id.desc())
+        .limit(1)
+    )
+
+
+def _fetch_ordered_conversation_messages(
+    db: Session,
+    conversation_id: uuid.UUID,
+) -> list[Message]:
+    return list(
+        db.scalars(
+            select(Message)
+            .where(Message.conversation_id == conversation_id)
+            .order_by(Message.sent_at.asc(), Message.created_at.asc(), Message.id.asc())
+        ).all()
     )
 
 
@@ -311,70 +352,105 @@ def _run_buyer_catalog_search(
     store_id: uuid.UUID,
     customer_id: uuid.UUID,
     raw_message: str,
+    verified_store: Store | None = None,
 ) -> list[dict[str, Any]]:
-    """Run existing buyer search_products tool to retrieve matching live product cards."""
-    from app.assistant.schemas import AssistantContext, SearchProductsInput
-    from app.assistant.tools import search_products
+    """Run a single live DB product+inventory search matching buyer query & price filters."""
+    from app.assistant.permissions import authorize_tool_call
+    from app.assistant.schemas import AssistantContext, ProductSearchItem
+    from app.assistant.tools import _derive_stock_status, _resolve_store
 
     buyer_ctx = AssistantContext(
         store_id=store_id,
         role="buyer",
         customer_id=customer_id,
     )
+    authorize_tool_call(buyer_ctx, "search_products")
+    _resolve_store(db, buyer_ctx, verified_store)
+
     query, min_price, max_price, _ = _extract_search_intent(raw_message)
     if min_price is not None and max_price is not None and min_price > max_price:
         return []
 
-    first_res = search_products(
-        db,
-        buyer_ctx,
-        SearchProductsInput(
-            query=query,
-            min_price=min_price,
-            max_price=max_price,
-            limit=10,
-        ),
-    )
-    if first_res.items:
-        return [item.model_dump(mode="json") for item in first_res.items]
+    filters = [
+        Product.store_id == store_id,
+        Product.is_active.is_(True),
+    ]
+    if min_price is not None:
+        filters.append(Product.price >= min_price)
+    if max_price is not None:
+        filters.append(Product.price <= max_price)
 
-    # Multi-word phrases like "silver earrings" may not match a contiguous substring
-    # such as "Oxidized Silver Drop Earrings"; re-query per token via the same tool.
-    if query and " " in query:
-        tokens = [tok for tok in query.split() if len(tok) >= 3]
-        if len(tokens) > 1:
-            token_hits: list[dict[str, Any]] = []
-            seen_ids: set[str] = set()
-            for tok in tokens[:4]:
-                res = search_products(
-                    db,
-                    buyer_ctx,
-                    SearchProductsInput(
-                        query=tok,
-                        min_price=min_price,
-                        max_price=max_price,
-                        limit=10,
-                    ),
+    multi_tokens: list[str] = []
+    if query is not None:
+        if " " in query:
+            multi_tokens = [tok for tok in query.split() if len(tok) >= 3][:4]
+        if len(multi_tokens) > 1:
+            token_clauses = [
+                or_(
+                    Product.name.ilike(f"%{escape_like(tok)}%", escape="\\"),
+                    Product.category.ilike(f"%{escape_like(tok)}%", escape="\\"),
                 )
-                for item in res.items:
-                    pid = str(item.product_id)
-                    if pid not in seen_ids:
-                        seen_ids.add(pid)
-                        token_hits.append(item.model_dump(mode="json"))
+                for tok in multi_tokens
+            ]
+            filters.append(or_(*token_clauses))
+            row_limit = 50
+        else:
+            escaped = escape_like(query)
+            pattern = f"%{escaped}%"
+            filters.append(
+                or_(
+                    Product.name.ilike(pattern, escape="\\"),
+                    Product.category.ilike(pattern, escape="\\"),
+                )
+            )
+            row_limit = 10
+    else:
+        row_limit = 10
 
-            if token_hits:
-                all_match = [
-                    item
-                    for item in token_hits
-                    if all(
-                        tok.lower()
-                        in f"{item['name']} {item.get('category') or ''}".lower()
-                        for tok in tokens
-                    )
-                ]
-                return all_match if all_match else token_hits
+    stmt = (
+        select(Product, Inventory)
+        .outerjoin(
+            Inventory,
+            (Inventory.product_id == Product.id)
+            & (Inventory.store_id == Product.store_id),
+        )
+        .where(*filters)
+        .order_by(Product.name.asc(), Product.id.asc())
+        .limit(row_limit)
+    )
+    rows = db.execute(stmt).all()
 
-    return []
+    items: list[dict[str, Any]] = []
+    for product, inventory in rows:
+        avail = inventory.available_quantity if inventory is not None else None
+        threshold = inventory.low_stock_threshold if inventory is not None else None
+        serialized = ProductSearchItem(
+            product_id=product.id,
+            name=product.name,
+            description=product.description,
+            sku=product.sku,
+            category=product.category,
+            price=product.price,
+            currency=product.currency,
+            available_quantity=avail,
+            stock_status=_derive_stock_status(avail, threshold),
+        ).model_dump(mode="json")
+        items.append(serialized)
+
+    if len(multi_tokens) > 1 and items:
+        lowered_tokens = [tok.lower() for tok in multi_tokens]
+        all_match = [
+            item
+            for item in items
+            if all(
+                tok in f"{item['name']} {item.get('category') or ''}".lower()
+                for tok in lowered_tokens
+            )
+        ]
+        selected = all_match if all_match else items
+        return selected[:10]
+
+    return items
 
 
 @router.get(
@@ -385,16 +461,16 @@ def list_simulator_conversations(
     store_id: uuid.UUID = Query(..., description="Configured demo store UUID."),
     db: Session = Depends(get_db),
 ) -> SimulatorConversationListResponse:
-    """List persisted WhatsApp simulator conversations for the configured demo store."""
-    resolved_store_id = _ensure_demo_store_match(db, store_id)
-    channel = _get_or_create_demo_whatsapp_channel(db, resolved_store_id)
+    """List persisted WhatsApp simulator conversations with latest message previews."""
+    demo_store = _ensure_demo_store_match(db, store_id)
+    channel = _get_or_create_demo_whatsapp_channel(db, demo_store.id)
 
     conversations = list(
         db.scalars(
             select(Conversation)
-            .options(selectinload(Conversation.customer), selectinload(Conversation.messages))
+            .options(joinedload(Conversation.customer))
             .where(
-                Conversation.store_id == resolved_store_id,
+                Conversation.store_id == demo_store.id,
                 Conversation.channel_id == channel.id,
             )
             .order_by(
@@ -404,11 +480,33 @@ def list_simulator_conversations(
         ).all()
     )
 
+    latest_previews: dict[uuid.UUID, str | None] = {}
+    if conversations:
+        conv_ids = [conv.id for conv in conversations]
+        preview_rows = db.execute(
+            select(Message.conversation_id, Message.body)
+            .where(Message.conversation_id.in_(conv_ids))
+            .distinct(Message.conversation_id)
+            .order_by(
+                Message.conversation_id,
+                Message.sent_at.desc(),
+                Message.created_at.desc(),
+                Message.id.desc(),
+            )
+        ).all()
+        latest_previews = {cid: body for cid, body in preview_rows}
+
     return SimulatorConversationListResponse(
-        store_id=resolved_store_id,
+        store_id=demo_store.id,
         channel_id=channel.id,
         demo_mode=True,
-        conversations=[_to_conversation_summary(conv) for conv in conversations],
+        conversations=[
+            _build_conversation_summary(
+                conv,
+                last_message_preview=latest_previews.get(conv.id),
+            )
+            for conv in conversations
+        ],
     )
 
 
@@ -423,49 +521,48 @@ def start_simulator_conversation(
     db: Session = Depends(get_db),
 ) -> SimulatorConversationDetailResponse:
     """Create or resume a persisted WhatsApp simulator thread for a buyer."""
-    resolved_store_id = _ensure_demo_store_match(db, payload.store_id)
-    demo_store = resolve_configured_demo_store(db)
-    channel = _get_or_create_demo_whatsapp_channel(db, resolved_store_id)
+    demo_store = _ensure_demo_store_match(db, payload.store_id)
+    channel = _get_or_create_demo_whatsapp_channel(db, demo_store.id)
 
     customer = _upsert_simulator_customer(
         db,
-        store_id=resolved_store_id,
+        store_id=demo_store.id,
         name=payload.name,
         phone=payload.phone,
     )
 
     existing = db.scalar(
         select(Conversation)
-        .options(selectinload(Conversation.customer), selectinload(Conversation.messages))
         .where(
-            Conversation.store_id == resolved_store_id,
+            Conversation.store_id == demo_store.id,
             Conversation.channel_id == channel.id,
             Conversation.customer_id == customer.id,
             Conversation.status == "open",
         )
         .order_by(Conversation.created_at.desc())
+        .limit(1)
     )
     if existing is not None:
-        db.commit()
-        db.refresh(existing)
+        if db.new or db.dirty or db.deleted:
+            db.commit()
         response.status_code = status.HTTP_200_OK
-        loaded = _load_conversation_or_404(
-            db,
-            store_id=resolved_store_id,
-            channel_id=channel.id,
-            conversation_id=existing.id,
-        )
+        ordered_messages = _fetch_ordered_conversation_messages(db, existing.id)
+        last_preview = ordered_messages[-1].body if ordered_messages else None
         return SimulatorConversationDetailResponse(
-            conversation=_to_conversation_summary(loaded),
+            conversation=_build_conversation_summary(
+                existing,
+                customer=customer,
+                last_message_preview=last_preview,
+            ),
             messages=[
                 SimulatorMessageResponse.model_validate(msg)
-                for msg in _sorted_messages(loaded)
+                for msg in ordered_messages
             ],
         )
 
     now = datetime.now(timezone.utc)
     conversation = Conversation(
-        store_id=resolved_store_id,
+        store_id=demo_store.id,
         channel_id=channel.id,
         customer_id=customer.id,
         platform="whatsapp",
@@ -477,7 +574,7 @@ def start_simulator_conversation(
     db.flush()
 
     welcome = Message(
-        store_id=resolved_store_id,
+        store_id=demo_store.id,
         conversation_id=conversation.id,
         platform="whatsapp",
         direction="outbound",
@@ -494,18 +591,13 @@ def start_simulator_conversation(
     db.add(welcome)
     db.commit()
 
-    loaded = _load_conversation_or_404(
-        db,
-        store_id=resolved_store_id,
-        channel_id=channel.id,
-        conversation_id=conversation.id,
-    )
     return SimulatorConversationDetailResponse(
-        conversation=_to_conversation_summary(loaded),
-        messages=[
-            SimulatorMessageResponse.model_validate(msg)
-            for msg in _sorted_messages(loaded)
-        ],
+        conversation=_build_conversation_summary(
+            conversation,
+            customer=customer,
+            last_message_preview=welcome.body,
+        ),
+        messages=[SimulatorMessageResponse.model_validate(welcome)],
     )
 
 
@@ -519,19 +611,22 @@ def get_simulator_conversation(
     db: Session = Depends(get_db),
 ) -> SimulatorConversationDetailResponse:
     """Retrieve a WhatsApp simulator conversation and its persisted messages."""
-    resolved_store_id = _ensure_demo_store_match(db, store_id)
-    channel = _get_or_create_demo_whatsapp_channel(db, resolved_store_id)
+    demo_store = _ensure_demo_store_match(db, store_id)
     conversation = _load_conversation_or_404(
         db,
-        store_id=resolved_store_id,
-        channel_id=channel.id,
+        store_id=demo_store.id,
         conversation_id=conversation_id,
     )
+    ordered_messages = _fetch_ordered_conversation_messages(db, conversation.id)
+    last_preview = ordered_messages[-1].body if ordered_messages else None
     return SimulatorConversationDetailResponse(
-        conversation=_to_conversation_summary(conversation),
+        conversation=_build_conversation_summary(
+            conversation,
+            last_message_preview=last_preview,
+        ),
         messages=[
             SimulatorMessageResponse.model_validate(msg)
-            for msg in _sorted_messages(conversation)
+            for msg in ordered_messages
         ],
     )
 
@@ -559,23 +654,31 @@ async def send_simulator_message(
     )
     from app.assistant.tools import track_order
 
-    resolved_store_id = _ensure_demo_store_match(db, payload.store_id)
-    channel = _get_or_create_demo_whatsapp_channel(db, resolved_store_id)
+    demo_store = _ensure_demo_store_match(db, payload.store_id)
+    resolved_store_id = demo_store.id
     conversation = _load_conversation_or_404(
         db,
         store_id=resolved_store_id,
-        channel_id=channel.id,
         conversation_id=conversation_id,
     )
 
+    history_rows = db.execute(
+        select(Message.direction, Message.body)
+        .where(
+            Message.conversation_id == conversation.id,
+            Message.body.is_not(None),
+        )
+        .order_by(Message.sent_at.desc(), Message.created_at.desc(), Message.id.desc())
+        .limit(MAX_HISTORY_MESSAGES)
+    ).all()
     prior_history = [
         ConversationMessage(
-            role="user" if msg.direction == "inbound" else "assistant",
-            content=msg.body,
+            role="user" if direction == "inbound" else "assistant",
+            content=body,
         )
-        for msg in _sorted_messages(conversation)
-        if msg.body and msg.body.strip()
-    ][-MAX_HISTORY_MESSAGES:]
+        for direction, body in reversed(history_rows)
+        if body and body.strip()
+    ]
 
     inbound_time = datetime.now(timezone.utc)
     inbound_msg = Message(
@@ -589,9 +692,6 @@ async def send_simulator_message(
         payload_json={"demo_mode": True},
         sent_at=inbound_time,
     )
-    conversation.last_message_at = inbound_time
-    db.add(inbound_msg)
-    db.flush()
 
     buyer_ctx = AssistantContext(
         store_id=resolved_store_id,
@@ -647,6 +747,7 @@ async def send_simulator_message(
                 store_id=resolved_store_id,
                 customer_id=conversation.customer_id,
                 raw_message=payload.message,
+                verified_store=demo_store,
             )
             if cards:
                 outbound_payload["products"] = cards
@@ -669,6 +770,7 @@ async def send_simulator_message(
                     db,
                     buyer_ctx,
                     TrackOrderInput(order_number=order_number),
+                    verified_store=demo_store,
                 )
                 outbound_body = (
                     f"Order {tracked.order_number} is currently {tracked.status.upper()} "
@@ -687,6 +789,7 @@ async def send_simulator_message(
                 store_id=resolved_store_id,
                 customer_id=conversation.customer_id,
                 raw_message=payload.message,
+                verified_store=demo_store,
             )
             if cards:
                 price_note = (
@@ -732,6 +835,8 @@ async def send_simulator_message(
         )
 
     outbound_time = datetime.now(timezone.utc)
+    if outbound_time <= inbound_time:
+        outbound_time = inbound_time + timedelta(microseconds=1)
     outbound_msg = Message(
         store_id=resolved_store_id,
         conversation_id=conversation.id,
@@ -744,17 +849,15 @@ async def send_simulator_message(
         sent_at=outbound_time,
     )
     conversation.last_message_at = outbound_time
-    db.add(outbound_msg)
+    db.add_all([inbound_msg, outbound_msg])
     db.commit()
 
-    refreshed = _load_conversation_or_404(
-        db,
-        store_id=resolved_store_id,
-        channel_id=channel.id,
-        conversation_id=conversation.id,
-    )
     return SimulatorMessageExchangeResponse(
-        conversation=_to_conversation_summary(refreshed),
+        conversation=_build_conversation_summary(
+            conversation,
+            customer=conversation.customer,
+            last_message_preview=outbound_msg.body,
+        ),
         appended_messages=[
             SimulatorMessageResponse.model_validate(inbound_msg),
             SimulatorMessageResponse.model_validate(outbound_msg),
@@ -771,31 +874,18 @@ def simulator_check_stock(
     payload: SimulatorCheckStockRequest,
     db: Session = Depends(get_db),
 ) -> SimulatorMessageExchangeResponse:
-    """Check real inventory for a buyer-selected product and quantity via check_stock_availability."""
+    """Check real inventory for a buyer-selected product and quantity via check_stock_with_product."""
     from app.assistant.permissions import AssistantNotFoundError
     from app.assistant.schemas import AssistantContext, CheckStockInput
-    from app.assistant.tools import check_stock_availability
+    from app.assistant.tools import check_stock_with_product
 
-    resolved_store_id = _ensure_demo_store_match(db, payload.store_id)
-    channel = _get_or_create_demo_whatsapp_channel(db, resolved_store_id)
+    demo_store = _ensure_demo_store_match(db, payload.store_id)
+    resolved_store_id = demo_store.id
     conversation = _load_conversation_or_404(
         db,
         store_id=resolved_store_id,
-        channel_id=channel.id,
         conversation_id=conversation_id,
     )
-
-    product = db.scalar(
-        select(Product).where(
-            Product.id == payload.product_id,
-            Product.store_id == resolved_store_id,
-        )
-    )
-    if product is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Product not found in this store.",
-        )
 
     buyer_ctx = AssistantContext(
         store_id=resolved_store_id,
@@ -803,10 +893,11 @@ def simulator_check_stock(
         customer_id=conversation.customer_id,
     )
     try:
-        stock_info = check_stock_availability(
+        product, stock_info = check_stock_with_product(
             db,
             buyer_ctx,
             CheckStockInput(product_id=payload.product_id),
+            verified_store=demo_store,
         )
     except AssistantNotFoundError as exc:
         raise HTTPException(
@@ -838,7 +929,6 @@ def simulator_check_stock(
         },
         sent_at=inbound_time,
     )
-    db.add(inbound_msg)
 
     if not stock_info.is_active:
         reply_body = f"{product.name} is currently inactive and cannot be ordered."
@@ -860,6 +950,8 @@ def simulator_check_stock(
         )
 
     outbound_time = datetime.now(timezone.utc)
+    if outbound_time <= inbound_time:
+        outbound_time = inbound_time + timedelta(microseconds=1)
     outbound_msg = Message(
         store_id=resolved_store_id,
         conversation_id=conversation.id,
@@ -885,17 +977,15 @@ def simulator_check_stock(
         sent_at=outbound_time,
     )
     conversation.last_message_at = outbound_time
-    db.add(outbound_msg)
+    db.add_all([inbound_msg, outbound_msg])
     db.commit()
 
-    refreshed = _load_conversation_or_404(
-        db,
-        store_id=resolved_store_id,
-        channel_id=channel.id,
-        conversation_id=conversation.id,
-    )
     return SimulatorMessageExchangeResponse(
-        conversation=_to_conversation_summary(refreshed),
+        conversation=_build_conversation_summary(
+            conversation,
+            customer=conversation.customer,
+            last_message_preview=outbound_msg.body,
+        ),
         appended_messages=[
             SimulatorMessageResponse.model_validate(inbound_msg),
             SimulatorMessageResponse.model_validate(outbound_msg),
@@ -914,12 +1004,11 @@ def simulator_confirm_order(
     db: Session = Depends(get_db),
 ) -> SimulatorMessageExchangeResponse:
     """Confirm and place an idempotent order through the shared storefront checkout logic."""
-    resolved_store_id = _ensure_demo_store_match(db, payload.store_id)
-    channel = _get_or_create_demo_whatsapp_channel(db, resolved_store_id)
+    demo_store = _ensure_demo_store_match(db, payload.store_id)
+    resolved_store_id = demo_store.id
     conversation = _load_conversation_or_404(
         db,
         store_id=resolved_store_id,
-        channel_id=channel.id,
         conversation_id=conversation_id,
     )
 
@@ -948,19 +1037,22 @@ def simulator_confirm_order(
         db,
         store_id=resolved_store_id,
         payload=checkout_request,
-        channel_id=channel.id,
+        channel_id=conversation.channel_id,
         conversation_id=conversation.id,
+        verified_store=demo_store,
+        verified_customer=customer,
+        verified_channel=conversation.channel,
+        verified_conversation=conversation,
     )
 
     if not created_new:
-        refreshed = _load_conversation_or_404(
-            db,
-            store_id=resolved_store_id,
-            channel_id=channel.id,
-            conversation_id=conversation.id,
-        )
+        latest_preview = _fetch_latest_message_preview(db, conversation.id)
         return SimulatorMessageExchangeResponse(
-            conversation=_to_conversation_summary(refreshed),
+            conversation=_build_conversation_summary(
+                conversation,
+                customer=customer,
+                last_message_preview=latest_preview,
+            ),
             appended_messages=[],
             order=order_result,
             created_new_order=False,
@@ -984,9 +1076,10 @@ def simulator_confirm_order(
         },
         sent_at=inbound_time,
     )
-    db.add(inbound_msg)
 
     outbound_time = datetime.now(timezone.utc)
+    if outbound_time <= inbound_time:
+        outbound_time = inbound_time + timedelta(microseconds=1)
     outbound_msg = Message(
         store_id=resolved_store_id,
         conversation_id=conversation.id,
@@ -1007,17 +1100,15 @@ def simulator_confirm_order(
         sent_at=outbound_time,
     )
     conversation.last_message_at = outbound_time
-    db.add(outbound_msg)
+    db.add_all([inbound_msg, outbound_msg])
     db.commit()
 
-    refreshed = _load_conversation_or_404(
-        db,
-        store_id=resolved_store_id,
-        channel_id=channel.id,
-        conversation_id=conversation.id,
-    )
     return SimulatorMessageExchangeResponse(
-        conversation=_to_conversation_summary(refreshed),
+        conversation=_build_conversation_summary(
+            conversation,
+            customer=customer,
+            last_message_preview=outbound_msg.body,
+        ),
         appended_messages=[
             SimulatorMessageResponse.model_validate(inbound_msg),
             SimulatorMessageResponse.model_validate(outbound_msg),

@@ -17,10 +17,12 @@ from app.api.v1.deps import escape_like, get_store_customer_or_404, get_store_or
 from app.db import get_db
 from app.models.channel import Channel
 from app.models.conversation import Conversation
+from app.models.customer import Customer
 from app.models.inventory import Inventory
 from app.models.order import Order
 from app.models.order_item import OrderItem
 from app.models.product import Product
+from app.models.store import Store
 from app.schemas.order import (
     OrderCreate,
     OrderItemResponse,
@@ -83,14 +85,23 @@ def _validate_optional_store_links(
     customer_id: uuid.UUID,
     channel_id: uuid.UUID | None,
     conversation_id: uuid.UUID | None,
+    verified_channel: Channel | None = None,
+    verified_conversation: Conversation | None = None,
 ) -> None:
     if channel_id is not None:
-        channel = db.scalar(
-            select(Channel).where(
-                Channel.id == channel_id,
-                Channel.store_id == store_id,
+        if (
+            verified_channel is not None
+            and verified_channel.id == channel_id
+            and verified_channel.store_id == store_id
+        ):
+            channel = verified_channel
+        else:
+            channel = db.scalar(
+                select(Channel).where(
+                    Channel.id == channel_id,
+                    Channel.store_id == store_id,
+                )
             )
-        )
         if channel is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -98,12 +109,19 @@ def _validate_optional_store_links(
             )
 
     if conversation_id is not None:
-        conversation = db.scalar(
-            select(Conversation).where(
-                Conversation.id == conversation_id,
-                Conversation.store_id == store_id,
+        if (
+            verified_conversation is not None
+            and verified_conversation.id == conversation_id
+            and verified_conversation.store_id == store_id
+        ):
+            conversation = verified_conversation
+        else:
+            conversation = db.scalar(
+                select(Conversation).where(
+                    Conversation.id == conversation_id,
+                    Conversation.store_id == store_id,
+                )
             )
-        )
         if conversation is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -127,17 +145,29 @@ def create_store_order(
     *,
     commit: bool = True,
     handle_integrity_error: bool = True,
+    verified_store: Store | None = None,
+    verified_customer: Customer | None = None,
+    verified_channel: Channel | None = None,
+    verified_conversation: Conversation | None = None,
 ) -> Order:
     """Shared transactional order creation with server-side pricing and inventory locking."""
     try:
-        get_store_or_404(db, payload.store_id)
-        get_store_customer_or_404(db, payload.store_id, payload.customer_id)
+        if verified_store is None or verified_store.id != payload.store_id:
+            get_store_or_404(db, payload.store_id)
+        if (
+            verified_customer is None
+            or verified_customer.id != payload.customer_id
+            or verified_customer.store_id != payload.store_id
+        ):
+            get_store_customer_or_404(db, payload.store_id, payload.customer_id)
         _validate_optional_store_links(
             db,
             store_id=payload.store_id,
             customer_id=payload.customer_id,
             channel_id=payload.channel_id,
             conversation_id=payload.conversation_id,
+            verified_channel=verified_channel,
+            verified_conversation=verified_conversation,
         )
 
         # Aggregate quantities per product_id while preserving input order for items.

@@ -45,6 +45,16 @@ SUCCESSFUL_SALES_STATUSES: tuple[str, ...] = ("confirmed", "paid", "fulfilled")
 EXCLUDED_SALES_STATUSES: tuple[str, ...] = ("pending", "cancelled", "refunded")
 
 
+def _resolve_store(
+    db: Session,
+    context: AssistantContext,
+    verified_store: Store | None = None,
+) -> Store:
+    if verified_store is not None and verified_store.id == context.store_id:
+        return verified_store
+    return _get_store(db, context)
+
+
 def _get_store(db: Session, context: AssistantContext) -> Store:
     store = db.scalar(select(Store).where(Store.id == context.store_id))
     if store is None:
@@ -146,14 +156,16 @@ def search_products(
     )
 
 
-def check_stock_availability(
+def check_stock_with_product(
     db: Session,
     context: AssistantContext,
     params: CheckStockInput,
-) -> CheckStockOutput:
-    """Buyer tool: check read-only stock availability for a store product."""
+    *,
+    verified_store: Store | None = None,
+) -> tuple[Product, CheckStockOutput]:
+    """Return both the store Product row and read-only CheckStockOutput in a single query."""
     authorize_tool_call(context, "check_stock_availability")
-    _get_store(db, context)
+    _resolve_store(db, context, verified_store)
 
     row = db.execute(
         select(Product, Inventory)
@@ -173,7 +185,7 @@ def check_stock_availability(
 
     product, inventory = row
     if inventory is None:
-        return CheckStockOutput(
+        return product, CheckStockOutput(
             store_id=context.store_id,
             product_id=product.id,
             product_name=product.name,
@@ -187,7 +199,7 @@ def check_stock_availability(
 
     avail = inventory.available_quantity
     threshold = inventory.low_stock_threshold
-    return CheckStockOutput(
+    return product, CheckStockOutput(
         store_id=context.store_id,
         product_id=product.id,
         product_name=product.name,
@@ -200,14 +212,26 @@ def check_stock_availability(
     )
 
 
+def check_stock_availability(
+    db: Session,
+    context: AssistantContext,
+    params: CheckStockInput,
+) -> CheckStockOutput:
+    """Buyer tool: check read-only stock availability for a store product."""
+    _, output = check_stock_with_product(db, context, params)
+    return output
+
+
 def track_order(
     db: Session,
     context: AssistantContext,
     params: TrackOrderInput,
+    *,
+    verified_store: Store | None = None,
 ) -> TrackOrderOutput:
     """Buyer tool: track an order verified against both store_id and customer_id."""
     authorize_tool_call(context, "track_order", require_customer=True)
-    _get_store(db, context)
+    _resolve_store(db, context, verified_store)
 
     filters = [
         Order.store_id == context.store_id,

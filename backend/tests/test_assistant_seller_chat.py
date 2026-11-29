@@ -449,7 +449,7 @@ def test_seller_chat_maps_provider_and_domain_errors_to_http_statuses(
         "/api/v1/assistant/seller/chat",
         json={
             "store_id": str(ids["demo_store_id"]),
-            "message": "What are today's sales?",
+            "message": "Summarize seasonal merchandising trends.",
         },
     )
 
@@ -564,7 +564,7 @@ def test_seller_chat_surfaces_classified_gemini_outage_and_config_details(
         provider = GeminiInteractionsProvider(settings=settings, client=fake_client)  # type: ignore[arg-type]
         app.dependency_overrides[get_assistant_provider_override] = lambda: provider
 
-    # Gemini HTTP 503 Service Unavailable -> HTTP 502 with clear temporary-outage detail
+    # Gemini HTTP 503 Service Unavailable on unsupported query -> HTTP 502 with clear temporary-outage detail
     install_gemini_error(
         genai_errors.APIError(
             503,
@@ -575,14 +575,14 @@ def test_seller_chat_surfaces_classified_gemini_outage_and_config_details(
         "/api/v1/assistant/seller/chat",
         json={
             "store_id": str(ids["demo_store_id"]),
-            "message": "How many orders today?",
+            "message": "Write a seasonal promotional slogan.",
         },
     )
     assert resp_503.status_code == 502
     assert "temporarily unavailable" in resp_503.json()["detail"].lower()
     assert "AIza-fake-route-secret" not in resp_503.text
 
-    # Gemini HTTP 404 Model Not Found -> HTTP 503 with safe model-not-found detail
+    # Gemini HTTP 404 Model Not Found -> HTTP 503 even on supported seller query (config error never falls back)
     install_gemini_error(
         genai_errors.APIError(
             404,
@@ -600,7 +600,7 @@ def test_seller_chat_surfaces_classified_gemini_outage_and_config_details(
     assert resp_404.status_code == 503
     assert "gemini-missing" in resp_404.json()["detail"]
 
-    # Gemini HTTP 429 Quota Exceeded -> HTTP 429 with quota detail
+    # Gemini HTTP 429 Quota Exceeded on unsupported query -> HTTP 429 with quota detail
     install_gemini_error(
         genai_errors.APIError(
             429,
@@ -611,8 +611,252 @@ def test_seller_chat_surfaces_classified_gemini_outage_and_config_details(
         "/api/v1/assistant/seller/chat",
         json={
             "store_id": str(ids["demo_store_id"]),
-            "message": "How many orders today?",
+            "message": "Write a seasonal promotional slogan.",
         },
     )
     assert resp_429.status_code == 429
     assert "quota" in resp_429.json()["detail"].lower()
+
+
+def test_seller_chat_deterministic_fallback_for_all_three_questions_on_quota_and_timeout(
+    seller_assistant_env,
+):
+    from google.genai._gaos.lib import compat_errors as gaos_errors
+
+    client, ids, install_provider = seller_assistant_env
+
+    # Add a pending order and a cancelled order in the demo store plus another store's order
+    # to confirm real DB filtering and strict store isolation.
+    with SessionLocal() as db:
+        other_customer = Customer(
+            store_id=ids["other_store_id"],
+            name="Other Store Customer",
+            phone="+919822200000",
+        )
+        other_product = Product(
+            store_id=ids["other_store_id"],
+            name="Secret Other Store Product",
+            sku="OTHER-SECRET-001",
+            price=Decimal("9999.00"),
+            currency="INR",
+            is_active=True,
+        )
+        db.add_all([other_customer, other_product])
+        db.flush()
+
+        db.add(
+            Inventory(
+                store_id=ids["other_store_id"],
+                product_id=other_product.id,
+                available_quantity=1,
+                low_stock_threshold=5,
+            )
+        )
+        db.add(
+            Order(
+                store_id=ids["other_store_id"],
+                customer_id=other_customer.id,
+                order_number="OTHER-SECRET-ORD",
+                status="confirmed",
+                total_amount=Decimal("9999.00"),
+                currency="INR",
+            )
+        )
+        demo_customer = db.scalar(
+            select(Customer).where(Customer.store_id == ids["demo_store_id"])
+        )
+        assert demo_customer is not None
+        db.add_all(
+            [
+                Order(
+                    store_id=ids["demo_store_id"],
+                    customer_id=demo_customer.id,
+                    order_number="AST-PEND-EXTRA",
+                    status="pending",
+                    total_amount=Decimal("400.00"),
+                    currency="INR",
+                ),
+                Order(
+                    store_id=ids["demo_store_id"],
+                    customer_id=demo_customer.id,
+                    order_number="AST-CANC-EXTRA",
+                    status="cancelled",
+                    total_amount=Decimal("500.00"),
+                    currency="INR",
+                ),
+            ]
+        )
+        db.commit()
+
+    class _RaisingInteractions:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        async def create(self, **kwargs: Any) -> Any:
+            raise self._exc
+
+    def install_gaos_rate_limit() -> None:
+        import httpx
+
+        req = httpx.Request(
+            "POST", "https://generativelanguage.googleapis.com/v1beta/interactions"
+        )
+        exc = gaos_errors.RateLimitError(
+            "Rate limit exceeded",
+            response=httpx.Response(429, request=req),
+            body={
+                "error": {
+                    "code": "too_many_requests",
+                    "message": "Rate limit exceeded for model gemini-3.8-flash (limit: 20 requests per day on Free Tier).",
+                }
+            },
+        )
+        settings = GeminiSettings(
+            api_key="AIza-fallback-secret", model="gemini-3.8-flash"  # type: ignore[arg-type]
+        )
+        fake_client = SimpleNamespace(
+            aio=SimpleNamespace(interactions=_RaisingInteractions(exc))
+        )
+        provider = GeminiInteractionsProvider(settings=settings, client=fake_client)  # type: ignore[arg-type]
+        app.dependency_overrides[get_assistant_provider_override] = lambda: provider
+
+    # 1. Orders received today under real Gemini 429 quota failure
+    install_gaos_rate_limit()
+    orders_resp = client.post(
+        "/api/v1/assistant/seller/chat",
+        json={
+            "store_id": str(ids["demo_store_id"]),
+            "message": "How many orders did I receive today?",
+        },
+    )
+    assert orders_resp.status_code == 200
+    orders_body = orders_resp.json()
+    assert orders_body["assistant_mode"] == "tool_fallback"
+    assert orders_body["provider"] == "database_fallback"
+    assert orders_body["model"] == "deterministic-seller-tools"
+    assert orders_body["fallback_reason"] == "rate_limit"
+    assert "gemini" not in orders_body["provider"].lower()
+    assert "Database-backed fallback" in orders_body["message"]
+    assert "3 order(s)" in orders_body["message"]
+    assert ids["order_number"] in orders_body["message"]
+    assert "OTHER-SECRET-ORD" not in orders_body["message"]
+    assert [tc["tool_name"] for tc in orders_body["tool_calls"]] == ["get_todays_orders"]
+
+    # 2. Today's sales summary under Gemini timeout failure
+    install_provider(
+        FakeSellerAssistantProvider(
+            [AssistantProviderTimeoutError("Gemini timed out.")]
+        )
+    )
+    sales_resp = client.post(
+        "/api/v1/assistant/seller/chat",
+        json={
+            "store_id": str(ids["demo_store_id"]),
+            "message": "Give me today's sales summary.",
+        },
+    )
+    assert sales_resp.status_code == 200
+    sales_body = sales_resp.json()
+    assert sales_body["assistant_mode"] == "tool_fallback"
+    assert sales_body["provider"] == "database_fallback"
+    assert sales_body["fallback_reason"] == "timeout"
+    assert "Database-backed fallback" in sales_body["message"]
+    assert "850.00" in sales_body["message"]
+    assert "1 pending" in sales_body["message"]
+    assert "1 cancelled/refunded" in sales_body["message"]
+    assert "9,999.00" not in sales_body["message"]
+    assert [tc["tool_name"] for tc in sales_body["tool_calls"]] == ["get_sales_summary"]
+
+    # 3. Low-stock products under temporary provider outage (503)
+    install_provider(
+        FakeSellerAssistantProvider(
+            [AssistantProviderError("Gemini service is temporarily unavailable (HTTP 503).")]
+        )
+    )
+    stock_resp = client.post(
+        "/api/v1/assistant/seller/chat",
+        json={
+            "store_id": str(ids["demo_store_id"]),
+            "message": "Which products are low on stock?",
+        },
+    )
+    assert stock_resp.status_code == 200
+    stock_body = stock_resp.json()
+    assert stock_body["assistant_mode"] == "tool_fallback"
+    assert stock_body["provider"] == "database_fallback"
+    assert stock_body["fallback_reason"] == "provider_unavailable"
+    assert "Database-backed fallback" in stock_body["message"]
+    assert ids["low_stock_sku"] in stock_body["message"]
+    assert "2 left" in stock_body["message"]
+    assert "OTHER-SECRET-001" not in stock_body["message"]
+    assert [tc["tool_name"] for tc in stock_body["tool_calls"]] == ["get_low_stock_products"]
+
+    # 4. Store isolation still blocks other_store_id even during provider failure
+    iso_resp = client.post(
+        "/api/v1/assistant/seller/chat",
+        json={
+            "store_id": str(ids["other_store_id"]),
+            "message": "Which products are low on stock?",
+        },
+    )
+    assert iso_resp.status_code == 403
+
+
+def test_seller_fallback_blocks_buyer_context_and_distinguishes_fallback_errors(
+    seller_assistant_env,
+):
+    from app.assistant.schemas import AssistantContext
+    from app.assistant.seller_fallback import run_seller_deterministic_fallback
+
+    client, ids, install_provider = seller_assistant_env
+
+    # Buyer context can never invoke seller deterministic fallback
+    with SessionLocal() as db:
+        with pytest.raises(AssistantPermissionError):
+            run_seller_deterministic_fallback(
+                db=db,
+                context=AssistantContext(
+                    store_id=ids["demo_store_id"],
+                    role="buyer",
+                    customer_id=uuid.uuid4(),
+                ),
+                message="Give me today's sales summary.",
+                provider_error=AssistantProviderRateLimitError("Rate limited"),
+            )
+
+        # Simulate invalid store timezone so fallback itself fails cleanly after provider error
+        store = db.scalar(select(Store).where(Store.id == ids["demo_store_id"]))
+        assert store is not None
+        store.timezone = "Invalid/Timezone"
+        db.commit()
+
+    install_provider(
+        FakeSellerAssistantProvider(
+            [AssistantProviderRateLimitError("Gemini API quota exceeded.")]
+        )
+    )
+    resp = client.post(
+        "/api/v1/assistant/seller/chat",
+        json={
+            "store_id": str(ids["demo_store_id"]),
+            "message": "How many orders did I receive today?",
+        },
+    )
+    assert resp.status_code == 422
+    assert "database-backed fallback" in resp.json()["detail"].lower()
+
+    with SessionLocal() as db:
+        failed_log = db.scalar(
+            select(AIActionLog)
+            .where(
+                AIActionLog.store_id == ids["demo_store_id"],
+                AIActionLog.execution_status == "failed",
+            )
+            .order_by(AIActionLog.created_at.desc())
+        )
+        assert failed_log is not None
+        assert failed_log.error_code is not None
+        assert failed_log.error_code.startswith("fallback:")
+        assert "provider_error=AssistantProviderRateLimitError" in (
+            failed_log.result_summary or ""
+        )

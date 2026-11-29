@@ -665,3 +665,70 @@ async def test_gemini_provider_enforces_asyncio_wall_clock_timeout(
     assert caplog.records[-1].error_category == "timeout"
     assert caplog.records[-1].latency_ms is not None
     assert "AIza-timeout-secret" not in caplog.records[-1].getMessage()
+
+
+@pytest.mark.anyio
+async def test_gemini_provider_maps_gaos_compat_errors(
+    db_session: Session,
+    gemini_store: dict[str, uuid.UUID],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from google.genai._gaos.lib import compat_errors as gaos_errors
+
+    settings = GeminiSettings(
+        api_key="AIza-gaos-secret",  # type: ignore[arg-type]
+        model="gemini-3.8-flash",
+    )
+    ctx = AssistantContext(store_id=gemini_store["store_id"], role="seller")
+    caplog.set_level(logging.ERROR, logger="app.assistant.providers.gemini_provider")
+
+    req = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/interactions")
+    rate_resp = httpx.Response(429, request=req)
+    gaos_rate_err = gaos_errors.RateLimitError(
+        "Rate limit exceeded on Free Tier",
+        response=rate_resp,
+        body={
+            "error": {
+                "code": "too_many_requests",
+                "message": "Rate limit exceeded for model gemini-3.8-flash (limit: 20 requests per day on Free Tier).",
+            }
+        },
+    )
+    caplog.clear()
+    provider = GeminiInteractionsProvider(
+        settings=settings,
+        client=FakeGeminiClient([gaos_rate_err]),  # type: ignore[arg-type]
+    )
+    with pytest.raises(AssistantProviderRateLimitError) as rate_exc:
+        await run_assistant_turn(db=db_session, context=ctx, user_message="Low stock?", provider=provider)
+    assert rate_exc.value.__cause__ is gaos_rate_err
+    assert caplog.records[-1].http_status == 429
+    assert caplog.records[-1].error_category == "quota_exceeded"
+    assert "AIza-gaos-secret" not in caplog.records[-1].getMessage()
+
+    outage_resp = httpx.Response(503, request=req)
+    gaos_503_err = gaos_errors.InternalServerError(
+        "Service unavailable",
+        response=outage_resp,
+        body={"error": {"status": "UNAVAILABLE", "message": "Service unavailable."}},
+    )
+    caplog.clear()
+    outage_provider = GeminiInteractionsProvider(
+        settings=settings,
+        client=FakeGeminiClient([gaos_503_err]),  # type: ignore[arg-type]
+    )
+    with pytest.raises(AssistantProviderError) as outage_exc:
+        await run_assistant_turn(db=db_session, context=ctx, user_message="Low stock?", provider=outage_provider)
+    assert outage_exc.value.__cause__ is gaos_503_err
+    assert "HTTP 503" in str(outage_exc.value)
+    assert caplog.records[-1].http_status == 503
+    assert caplog.records[-1].error_category == "service_unavailable"
+
+    caplog.clear()
+    timeout_provider = GeminiInteractionsProvider(
+        settings=settings,
+        client=FakeGeminiClient([gaos_errors.APITimeoutError(request=req)]),  # type: ignore[arg-type]
+    )
+    with pytest.raises(AssistantProviderTimeoutError):
+        await run_assistant_turn(db=db_session, context=ctx, user_message="Low stock?", provider=timeout_provider)
+    assert caplog.records[-1].error_category == "timeout"

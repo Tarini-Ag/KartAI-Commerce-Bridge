@@ -60,6 +60,8 @@ class SellerAssistantChatResponse(BaseModel):
     store_id: uuid.UUID
     provider: str
     model: str
+    assistant_mode: Literal["llm", "tool_fallback"] = "llm"
+    fallback_reason: str | None = None
     message: str
     iterations: int
     tool_calls: list[SellerAssistantToolTrace] = Field(default_factory=list)

@@ -12,8 +12,11 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.v1.demo import resolve_configured_demo_store
 from app.api.v1.orders import create_store_order
 from app.db import get_db
+from app.models.channel import Channel
+from app.models.conversation import Conversation
 from app.models.customer import Customer
 from app.models.order import Order
+from app.models.store import Store
 from app.schemas.order import OrderCreate, OrderItemCreate, OrderStatus
 from app.schemas.storefront import (
     StorefrontCheckoutItemResponse,
@@ -103,16 +106,25 @@ def _upsert_checkout_customer(
     *,
     store_id: uuid.UUID,
     payload: StorefrontCheckoutRequest,
+    verified_customer: Customer | None = None,
 ) -> Customer:
     """Find customer by (store_id, phone) or create one, preserving unrelated metadata."""
-    customer = db.scalar(
-        select(Customer).where(
-            Customer.store_id == store_id,
-            Customer.phone == payload.phone,
+    if (
+        verified_customer is not None
+        and verified_customer.store_id == store_id
+        and verified_customer.phone == payload.phone
+    ):
+        customer = verified_customer
+    else:
+        customer = db.scalar(
+            select(Customer).where(
+                Customer.store_id == store_id,
+                Customer.phone == payload.phone,
+            )
         )
-    )
 
     if customer is not None:
+        changed = False
         if payload.email is not None and (
             customer.email is None or customer.email.lower() != payload.email.lower()
         ):
@@ -129,12 +141,18 @@ def _upsert_checkout_customer(
                     detail="A customer with this email address already exists in this store.",
                 )
             customer.email = payload.email
+            changed = True
 
-        customer.name = payload.name
-        merged_metadata = dict(customer.metadata_json or {})
-        merged_metadata["delivery_address"] = payload.delivery_address
-        customer.metadata_json = merged_metadata
-        db.flush()
+        if customer.name != payload.name:
+            customer.name = payload.name
+            changed = True
+        existing_meta = dict(customer.metadata_json or {})
+        if existing_meta.get("delivery_address") != payload.delivery_address:
+            existing_meta["delivery_address"] = payload.delivery_address
+            customer.metadata_json = existing_meta
+            changed = True
+        if changed:
+            db.flush()
         return customer
 
     if payload.email is not None:
@@ -169,6 +187,10 @@ def execute_storefront_checkout(
     payload: StorefrontCheckoutRequest,
     channel_id: uuid.UUID | None = None,
     conversation_id: uuid.UUID | None = None,
+    verified_store: Store | None = None,
+    verified_customer: Customer | None = None,
+    verified_channel: Channel | None = None,
+    verified_conversation: Conversation | None = None,
 ) -> tuple[StorefrontCheckoutResponse, bool]:
     """Execute idempotent storefront checkout and return (response, created_new_order)."""
     order_number = _checkout_order_number(payload.checkout_token)
@@ -187,7 +209,12 @@ def execute_storefront_checkout(
     # retry once on concurrent unique-constraint collision to serve idempotent replay or 409.
     for attempt in range(2):
         try:
-            customer = _upsert_checkout_customer(db, store_id=store_id, payload=payload)
+            customer = _upsert_checkout_customer(
+                db,
+                store_id=store_id,
+                payload=payload,
+                verified_customer=verified_customer,
+            )
             order_payload = OrderCreate(
                 store_id=store_id,
                 customer_id=customer.id,
@@ -205,20 +232,26 @@ def execute_storefront_checkout(
                 order_payload,
                 commit=False,
                 handle_integrity_error=False,
+                verified_store=verified_store,
+                verified_customer=customer,
+                verified_channel=verified_channel,
+                verified_conversation=verified_conversation,
             )
             db.commit()
 
-            loaded_order = _find_existing_checkout_order(
-                db,
-                store_id=store_id,
-                order_number=created_order.order_number,
-            )
-            if loaded_order is None:
-                raise HTTPException(
-                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail="Order was created but could not be reloaded.",
+            if created_order.placed_at is None or not created_order.items:
+                loaded_order = _find_existing_checkout_order(
+                    db,
+                    store_id=store_id,
+                    order_number=created_order.order_number,
                 )
-            return _to_checkout_response(loaded_order), True
+                if loaded_order is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail="Order was created but could not be reloaded.",
+                    )
+                return _to_checkout_response(loaded_order), True
+            return _to_checkout_response(created_order), True
         except HTTPException as exc:
             db.rollback()
             # Map order_number conflict raised before flush into idempotent replay / payload check.

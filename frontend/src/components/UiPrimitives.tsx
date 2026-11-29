@@ -76,7 +76,7 @@ export function OrderStatusBadge({ status }: { status: OrderStatus }) {
 }
 
 export function StoreRequiredCard({ sectionName }: { sectionName: string }) {
-  const { demoStore, demoChecking, connectDemoStore, openStoreModal } =
+  const { demoStore, demoChecking, connectDemoStore, openStoreModal, health, recheckHealth } =
     useStoreContext();
 
   if (demoChecking) {
@@ -84,42 +84,53 @@ export function StoreRequiredCard({ sectionName }: { sectionName: string }) {
   }
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-xs">
-      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-red-50 text-red-600">
-        <StoreIcon className="h-6 w-6" />
-      </div>
-      <h2 className="mt-4 text-base font-semibold text-slate-900">
-        {demoStore
-          ? `Connect ${demoStore.name} to View ${sectionName}`
-          : `Connect a Store to View ${sectionName}`}
-      </h2>
-      <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-slate-600">
-        {demoStore
-          ? `Your local demo store (${demoStore.name}) is ready. Connect in one click without copying a UUID, or switch to a custom store.`
-          : `KartAI enforces strict store-level tenant isolation on all backend APIs. Connect the local demo store or enter an existing store UUID to load live ${sectionName.toLowerCase()} data from PostgreSQL.`}
-      </p>
-      <div className="mt-5 flex flex-wrap justify-center gap-2.5">
-        {demoStore ? (
+    <section className="space-y-4">
+      {!demoStore && health.kind === "offline" ? (
+        <ErrorAlert
+          message={health.message}
+          onRetry={() => {
+            void recheckHealth();
+          }}
+        />
+      ) : null}
+
+      <div className="rounded-xl border border-slate-200 bg-white p-8 text-center shadow-xs">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-red-50 text-red-600">
+          <StoreIcon className="h-6 w-6" />
+        </div>
+        <h2 className="mt-4 text-base font-semibold text-slate-900">
+          {demoStore
+            ? `Connect ${demoStore.name} to View ${sectionName}`
+            : `Connect a Store to View ${sectionName}`}
+        </h2>
+        <p className="mx-auto mt-2 max-w-lg text-sm leading-relaxed text-slate-600">
+          {demoStore
+            ? `Your local demo store (${demoStore.name}) is ready. Connect in one click without copying a UUID, or switch to a custom store.`
+            : `KartAI enforces strict store-level tenant isolation on all backend APIs. Connect the local demo store or enter an existing store UUID to load live ${sectionName.toLowerCase()} data from PostgreSQL.`}
+        </p>
+        <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+          {demoStore ? (
+            <button
+              type="button"
+              onClick={connectDemoStore}
+              className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700"
+            >
+              <StoreIcon className="h-4 w-4" />
+              Connect {demoStore.name}
+            </button>
+          ) : null}
           <button
             type="button"
-            onClick={connectDemoStore}
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-700"
+            onClick={openStoreModal}
+            className={`inline-flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
+              demoStore
+                ? "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                : "bg-red-600 text-white hover:bg-red-700"
+            }`}
           >
-            <StoreIcon className="h-4 w-4" />
-            Connect {demoStore.name}
+            {demoStore ? "Enter Custom Store UUID" : "Connect Store UUID"}
           </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={openStoreModal}
-          className={`inline-flex min-h-10 items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-colors ${
-            demoStore
-              ? "border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-              : "bg-red-600 text-white hover:bg-red-700"
-          }`}
-        >
-          {demoStore ? "Enter Custom Store UUID" : "Connect Store UUID"}
-        </button>
+        </div>
       </div>
     </section>
   );

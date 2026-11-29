@@ -232,6 +232,8 @@ export interface SellerAssistantChatResponse {
   store_id: string;
   provider: string;
   model: string;
+  assistant_mode?: "llm" | "tool_fallback";
+  fallback_reason?: string | null;
   message: string;
   iterations: number;
   tool_calls: SellerAssistantToolTrace[];

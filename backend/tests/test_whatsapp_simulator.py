@@ -13,13 +13,13 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from google.genai import errors as genai_errors
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, event, func, select
 
 from app.api.v1.whatsapp_simulator import get_simulator_assistant_provider_override
 from app.assistant.permissions import AssistantProviderError
 from app.assistant.providers.base import ProviderToolCall, ProviderTurnResult
 from app.assistant.registry import ToolDefinition
-from app.db import SessionLocal
+from app.db import SessionLocal, get_engine
 from app.main import app
 from app.models.channel import Channel
 from app.models.conversation import Conversation
@@ -676,3 +676,130 @@ def test_whatsapp_simulator_unexpected_provider_error_hides_internal_details(
     assert "INTERNAL_SECRET_db_password" not in err_logs[0].getMessage()
     assert "do_not_expose_xyz" not in err_logs[0].getMessage()
     assert "+919876500152" not in err_logs[0].getMessage()
+
+
+def test_whatsapp_simulator_query_counts_and_preview_pagination_efficiency(
+    simulator_env,
+):
+    from datetime import datetime, timedelta, timezone
+
+    client, ids, _ = simulator_env
+    store_id = str(ids["demo_store_id"])
+
+    start_resp = client.post(
+        "/api/v1/simulator/whatsapp/conversations",
+        json={"store_id": store_id, "name": "Perf Buyer", "phone": "+919876500188"},
+    )
+    assert start_resp.status_code == 201
+    conv_id = start_resp.json()["conversation"]["id"]
+
+    # Seed 25 newer messages so we can verify bounded history loading (MAX_HISTORY_MESSAGES = 20)
+    # and latest-preview DISTINCT ON query correctness (including >120-char truncation).
+    with SessionLocal() as seed_db:
+        base_time = datetime.now(timezone.utc) + timedelta(seconds=1)
+        bulk = []
+        for idx in range(25):
+            bulk.append(
+                Message(
+                    store_id=ids["demo_store_id"],
+                    conversation_id=uuid.UUID(conv_id),
+                    platform="whatsapp",
+                    direction="inbound" if idx % 2 == 0 else "outbound",
+                    sender_type="customer" if idx % 2 == 0 else "ai",
+                    message_type="text",
+                    body=f"History message #{idx:02d} " + ("x" * 130 if idx == 24 else ""),
+                    payload_json={"demo_mode": True},
+                    sent_at=base_time + timedelta(seconds=idx),
+                )
+            )
+        seed_db.add_all(bulk)
+        seed_db.commit()
+
+    engine = get_engine()
+    sql_statements: list[str] = []
+
+    def _count_sql(conn, cursor, statement, parameters, context, executemany):
+        sql_statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _count_sql)
+    try:
+        # 1. Conversation list fetches only latest message previews (no full message history load)
+        sql_statements.clear()
+        list_resp = client.get(f"/api/v1/simulator/whatsapp/conversations?store_id={store_id}")
+        assert list_resp.status_code == 200
+        assert len(sql_statements) <= 5
+        summary = list_resp.json()["conversations"][0]
+        assert summary["last_message_preview"].startswith("History message #24 ")
+        assert summary["last_message_preview"].endswith("...")
+        assert len(summary["last_message_preview"]) == 120
+
+        # 2. Successful LLM call receives only the latest 20 messages and avoids full history reload
+        seen_histories: list[int] = []
+
+        class HistoryInspectingProvider:
+            provider_name = "gemini"
+            model_name = "mock-gemini"
+
+            async def generate_turn(self, *, input_items, **kwargs: Any) -> ProviderTurnResult:
+                # input_items contains bounded prior history + current user message (<= 21)
+                seen_histories.append(len(input_items))
+                return ProviderTurnResult(response_id="hist_1", output_text="Checked your thread.")
+
+        app.dependency_overrides[get_simulator_assistant_provider_override] = (
+            lambda: HistoryInspectingProvider()
+        )
+        sql_statements.clear()
+        hist_resp = client.post(
+            f"/api/v1/simulator/whatsapp/conversations/{conv_id}/messages",
+            json={"store_id": store_id, "message": "Hi"},
+        )
+        assert hist_resp.status_code == 200
+        assert seen_histories == [21]
+        assert len(sql_statements) <= 7
+
+        # 3. Multi-word fallback uses a single SQL product+inventory query (no per-token N+1)
+        class OutageProvider:
+            provider_name = "gemini"
+            model_name = "mock-gemini"
+
+            async def generate_turn(self, **kwargs: Any) -> ProviderTurnResult:
+                raise AssistantProviderError("mock 503")
+
+        app.dependency_overrides[get_simulator_assistant_provider_override] = lambda: OutageProvider()
+        sql_statements.clear()
+        fallback_resp = client.post(
+            f"/api/v1/simulator/whatsapp/conversations/{conv_id}/messages",
+            json={"store_id": store_id, "message": "Show me silver earrings under 500."},
+        )
+        assert fallback_resp.status_code == 200
+        assert len(sql_statements) <= 9
+        cards = fallback_resp.json()["appended_messages"][1]["payload_json"]["products"]
+        returned_ids = {p["product_id"] for p in cards}
+        assert str(ids["studs_id"]) in returned_ids
+        assert str(ids["drops_id"]) in returned_ids
+        assert str(ids["bangle_id"]) not in returned_ids
+
+        # 4. Stock check & order confirm avoid redundant lookups and post-commit conversation reloads
+        sql_statements.clear()
+        stock_resp = client.post(
+            f"/api/v1/simulator/whatsapp/conversations/{conv_id}/check-stock",
+            json={"store_id": store_id, "product_id": str(ids["studs_id"]), "quantity": 1},
+        )
+        assert stock_resp.status_code == 200
+        assert len(sql_statements) <= 8
+
+        sql_statements.clear()
+        order_resp = client.post(
+            f"/api/v1/simulator/whatsapp/conversations/{conv_id}/confirm-order",
+            json={
+                "store_id": store_id,
+                "checkout_token": str(uuid.uuid4()),
+                "product_id": str(ids["studs_id"]),
+                "quantity": 1,
+                "delivery_address": "100 Indiranagar, Bengaluru",
+            },
+        )
+        assert order_resp.status_code == 201
+        assert len(sql_statements) <= 15
+    finally:
+        event.remove(engine, "before_cursor_execute", _count_sql)
