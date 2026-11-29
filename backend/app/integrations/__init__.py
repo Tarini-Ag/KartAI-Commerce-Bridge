@@ -1,6 +1,7 @@
 """Official Meta Instagram API (Unified Login) integration foundation and webhook receiver."""
 
 from app.integrations.instagram_client import (
+    MAX_INSTAGRAM_TEXT_BYTES,
     InstagramAPIError,
     InstagramAPITimeoutError,
     InstagramIntegrationError,
@@ -8,6 +9,7 @@ from app.integrations.instagram_client import (
     InstagramSendMessageResult,
     InstagramSignatureError,
     require_valid_meta_webhook_signature,
+    truncate_utf8_text,
     verify_meta_webhook_signature,
 )
 from app.integrations.instagram_config import (
@@ -18,6 +20,11 @@ from app.integrations.instagram_config import (
     InstagramSettings,
     get_instagram_readiness,
     get_instagram_settings,
+)
+from app.integrations.instagram_service import (
+    InstagramEventProcessingOutcome,
+    process_instagram_webhook_events,
+    process_single_instagram_event,
 )
 from app.integrations.instagram_webhook import (
     BoundedWebhookEventDeduplicator,
@@ -36,6 +43,7 @@ __all__ = [
     "InstagramAPIError",
     "InstagramAPITimeoutError",
     "InstagramConfigurationError",
+    "InstagramEventProcessingOutcome",
     "InstagramIncomingMessageEvent",
     "InstagramIntegrationError",
     "InstagramIntegrationReadiness",
@@ -46,10 +54,14 @@ __all__ = [
     "InstagramWebhookAckResponse",
     "InstagramWebhookParseResult",
     "InstagramWebhookVerificationError",
+    "MAX_INSTAGRAM_TEXT_BYTES",
     "get_instagram_readiness",
     "get_instagram_settings",
     "parse_instagram_webhook_payload",
+    "process_instagram_webhook_events",
+    "process_single_instagram_event",
     "require_valid_meta_webhook_signature",
+    "truncate_utf8_text",
     "verify_meta_webhook_signature",
     "verify_webhook_challenge",
 ]

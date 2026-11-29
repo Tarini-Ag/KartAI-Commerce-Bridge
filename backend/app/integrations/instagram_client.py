@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_INSTAGRAM_GRAPH_BASE_URL = "https://graph.facebook.com"
 MAX_INSTAGRAM_TEXT_LENGTH = 1000
+MAX_INSTAGRAM_TEXT_BYTES = 1000
 
 _SHA256_HEX_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -91,6 +92,46 @@ def _sanitize_instagram_text(
     if len(cleaned) > 300:
         return f"{cleaned[:297]}..."
     return cleaned
+
+
+def truncate_utf8_text(
+    text: str,
+    *,
+    max_bytes: int = MAX_INSTAGRAM_TEXT_BYTES,
+) -> str:
+    """Truncate text cleanly at codepoint boundaries so its UTF-8 encoding fits max_bytes."""
+    cleaned = text.strip()
+    if max_bytes <= 0:
+        return ""
+    if len(cleaned.encode("utf-8")) <= max_bytes:
+        return cleaned
+
+    ellipsis = "..."
+    ellipsis_bytes = len(ellipsis.encode("utf-8"))
+    budget = max_bytes - ellipsis_bytes if max_bytes > ellipsis_bytes else max_bytes
+
+    parts: list[str] = []
+    used = 0
+    for ch in cleaned:
+        ch_bytes = len(ch.encode("utf-8"))
+        if used + ch_bytes > budget:
+            break
+        parts.append(ch)
+        used += ch_bytes
+
+    truncated = "".join(parts).rstrip()
+    if not truncated:
+        raw_parts: list[str] = []
+        raw_used = 0
+        for ch in cleaned:
+            ch_bytes = len(ch.encode("utf-8"))
+            if raw_used + ch_bytes > max_bytes:
+                break
+            raw_parts.append(ch)
+            raw_used += ch_bytes
+        return "".join(raw_parts)
+
+    return f"{truncated}{ellipsis}" if max_bytes > ellipsis_bytes else truncated
 
 
 def _unwrap_secret(secret: str | SecretStr | None) -> str:
@@ -255,9 +296,9 @@ class InstagramMessagingClient:
         cleaned_text = text.strip()
         if not cleaned_text:
             raise InstagramIntegrationError("Instagram reply text cannot be blank.")
-        if len(cleaned_text) > MAX_INSTAGRAM_TEXT_LENGTH:
+        if len(cleaned_text.encode("utf-8")) > MAX_INSTAGRAM_TEXT_BYTES:
             raise InstagramIntegrationError(
-                f"Instagram reply text exceeds {MAX_INSTAGRAM_TEXT_LENGTH} characters."
+                f"Instagram reply text exceeds {MAX_INSTAGRAM_TEXT_BYTES} UTF-8 bytes."
             )
 
         url = (

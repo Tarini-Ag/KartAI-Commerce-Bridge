@@ -1,14 +1,18 @@
-"""Isolated FastAPI webhook routes for Meta's official Instagram integration (Phase 2)."""
+"""Isolated FastAPI webhook routes for Meta's official Instagram integration (Phases 2-3)."""
 
 from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
+from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse
+from sqlalchemy.orm import Session
 
 from app.integrations.instagram_client import (
+    InstagramMessagingClient,
     InstagramSignatureError,
     require_valid_meta_webhook_signature,
 )
@@ -35,6 +39,29 @@ _webhook_deduplicator = BoundedWebhookEventDeduplicator()
 def reset_instagram_webhook_deduplicator() -> None:
     """Clear the in-memory webhook deduplication cache (used in tests)."""
     _webhook_deduplicator.reset()
+
+
+def get_instagram_session_factory() -> Callable[[], Session]:
+    """Dependency providing the DB session factory for background Instagram processing."""
+    from app.db import SessionLocal
+
+    return SessionLocal
+
+
+def get_instagram_messaging_client_factory() -> Callable[
+    [InstagramSettings], InstagramMessagingClient
+]:
+    """Dependency providing an InstagramMessagingClient factory (overridable in tests)."""
+
+    def _factory(settings: InstagramSettings) -> InstagramMessagingClient:
+        return InstagramMessagingClient(settings=settings)
+
+    return _factory
+
+
+def get_instagram_assistant_provider_override() -> Any:
+    """Dependency hook allowing tests to inject a deterministic AssistantProvider."""
+    return None
 
 
 def _require_enabled_webhook_settings() -> InstagramSettings:
@@ -86,8 +113,16 @@ def verify_instagram_webhook(
 
 
 @router.post("/webhook", response_model=InstagramWebhookAckResponse)
-async def receive_instagram_webhook(request: Request) -> InstagramWebhookAckResponse:
-    """Verify Meta webhook HMAC-SHA256 signature and safely acknowledge events (no auto-reply)."""
+async def receive_instagram_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    session_factory: Callable[[], Session] = Depends(get_instagram_session_factory),
+    messaging_client_factory: Callable[[InstagramSettings], InstagramMessagingClient] = Depends(
+        get_instagram_messaging_client_factory
+    ),
+    provider_override: Any = Depends(get_instagram_assistant_provider_override),
+) -> InstagramWebhookAckResponse:
+    """Verify Meta webhook HMAC-SHA256 signature, acknowledge quickly, and queue live DM replies."""
     settings = _require_enabled_webhook_settings()
 
     if not settings.has_app_secret:
@@ -128,14 +163,28 @@ async def receive_instagram_webhook(request: Request) -> InstagramWebhookAckResp
         deduplicator=_webhook_deduplicator,
     )
 
+    auto_reply_queued = bool(settings.auto_reply_enabled and parsed.events)
+    if auto_reply_queued:
+        from app.integrations.instagram_service import process_instagram_webhook_events
+
+        background_tasks.add_task(
+            process_instagram_webhook_events,
+            events=parsed.events,
+            settings=settings,
+            session_factory=session_factory,
+            messaging_client=messaging_client_factory(settings),
+            provider_override=provider_override,
+        )
+
     logger.info(
-        "Instagram webhook event acknowledged object=%s received_messages=%d ignored_echoes=%d ignored_non_messages=%d ignored_unknown=%d duplicates_skipped=%d",
+        "Instagram webhook event acknowledged object=%s received_messages=%d ignored_echoes=%d ignored_non_messages=%d ignored_unknown=%d duplicates_skipped=%d auto_reply_queued=%s",
         parsed.object_type or "unknown",
         len(parsed.events),
         parsed.ignored_echoes,
         parsed.ignored_non_messages,
         parsed.ignored_unknown,
         parsed.duplicates_skipped,
+        auto_reply_queued,
     )
 
     return InstagramWebhookAckResponse(

@@ -43,6 +43,7 @@ class InstagramSettings(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     webhook_enabled: bool = False
+    auto_reply_enabled: bool = False
     graph_api_version: str = Field(default=DEFAULT_INSTAGRAM_GRAPH_API_VERSION)
     timeout_seconds: float = Field(
         default=DEFAULT_INSTAGRAM_API_TIMEOUT_SECONDS, gt=0.0, le=60.0
@@ -83,11 +84,13 @@ class InstagramIntegrationReadiness(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     enabled: bool
+    auto_reply_enabled: bool
     configured: bool
     webhook_signature_ready: bool
     webhook_verify_ready: bool
     messaging_ready: bool
     store_configured: bool
+    auto_reply_ready: bool
     graph_api_version: str
     business_account_id: str | None
     store_id: uuid.UUID | None
@@ -132,6 +135,7 @@ def get_instagram_settings() -> InstagramSettings:
 
     return InstagramSettings(
         webhook_enabled=_is_truthy(os.getenv("INSTAGRAM_WEBHOOK_ENABLED")),
+        auto_reply_enabled=_is_truthy(os.getenv("INSTAGRAM_AUTO_REPLY_ENABLED")),
         graph_api_version=graph_version,
         timeout_seconds=timeout_seconds,
         app_secret=_clean_secret("INSTAGRAM_APP_SECRET"),
@@ -181,13 +185,23 @@ def get_instagram_readiness(
         and store_configured
     )
 
+    auto_reply_ready = (
+        resolved.webhook_enabled
+        and resolved.auto_reply_enabled
+        and webhook_signature_ready
+        and messaging_ready
+        and store_configured
+    )
+
     return InstagramIntegrationReadiness(
         enabled=resolved.webhook_enabled,
+        auto_reply_enabled=resolved.auto_reply_enabled,
         configured=configured,
         webhook_signature_ready=webhook_signature_ready,
         webhook_verify_ready=webhook_verify_ready,
         messaging_ready=messaging_ready,
         store_configured=store_configured,
+        auto_reply_ready=auto_reply_ready,
         graph_api_version=resolved.graph_api_version,
         business_account_id=resolved.business_account_id,
         store_id=resolved.store_id,
