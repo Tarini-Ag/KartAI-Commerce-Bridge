@@ -273,6 +273,7 @@ export interface SimulatorMessagePayload {
   stock_status?: "in_stock" | "low_stock" | "out_of_stock" | "untracked";
   is_active?: boolean;
   can_order?: boolean;
+  delivery_address?: string;
   order?: StorefrontCheckoutResponse;
 }
 

@@ -25,6 +25,7 @@ from app.models.conversation import Conversation
 from app.models.customer import Customer
 from app.models.inventory import Inventory
 from app.models.message import Message
+from app.models.order import Order
 from app.models.product import Product
 from app.models.store import Store
 from app.schemas.storefront import (
@@ -57,6 +58,47 @@ _MIN_PRICE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _ORDER_NUMBER_PATTERN = re.compile(r"\b((?:CHK|ORD)-[A-Z0-9-]+)\b", re.IGNORECASE)
+_ORDER_TRACKING_INTENT_PATTERN = re.compile(
+    r"(?:\bwhere(?:'s|\s+is)\s+my\s+order\b|\btrack\s+(?:my\s+)?order\b|"
+    r"\b(?:what(?:'s|\s+is)\s+(?:my\s+)?|check\s+(?:my\s+)?|show\s+(?:my\s+)?)?order\s+status\b|"
+    r"\bstatus\s+of\s+my\s+order\b|\bcheck\s+my\s+order\b|"
+    r"\b(?:my\s+)?(?:latest|recent|last)\s+order\b)",
+    re.IGNORECASE,
+)
+
+
+def _format_whatsapp_money(amount: Decimal | str | int | float, currency: str) -> str:
+    """Format monetary totals naturally for WhatsApp buyer messages."""
+    quantized = Decimal(str(amount)).quantize(Decimal("0.01"))
+    if quantized == quantized.to_integral():
+        amount_text = f"{quantized:,.0f}"
+    else:
+        amount_text = f"{quantized:,.2f}"
+    if currency.upper() == "INR":
+        return f"₹{amount_text}"
+    return f"{currency} {amount_text}"
+
+
+def _format_tracked_order_reply(tracked: Any) -> str:
+    """Render a buyer-safe WhatsApp status message strictly from real DB order fields."""
+    items_summary = ", ".join(
+        f"{item.product_name} × {item.quantity}" for item in tracked.items
+    )
+    total_text = _format_whatsapp_money(tracked.total_amount, tracked.currency)
+    lines = [
+        "Here is the current status of your order:",
+        "",
+        f"Order ID: #{tracked.order_number}",
+    ]
+    if items_summary:
+        lines.append(f"Item: {items_summary}")
+    lines.extend(
+        [
+            f"Total: {total_text}",
+            f"Status: {str(tracked.status).capitalize()}",
+        ]
+    )
+    return "\n".join(lines)
 _FILLER_PHRASES = re.compile(
     r"\b(?:please|show\s+me|show|find\s+me|find|search\s+for|search|looking\s+for|look\s+for|"
     r"do\s+you\s+have|have\s+you\s+got|got\s+any|any|can\s+i\s+see|i\s+want|want|buy|"
@@ -772,15 +814,42 @@ async def send_simulator_message(
                     TrackOrderInput(order_number=order_number),
                     verified_store=demo_store,
                 )
-                outbound_body = (
-                    f"Order {tracked.order_number} is currently {tracked.status.upper()} "
-                    f"(Total: {tracked.total_amount} {tracked.currency}, {len(tracked.items)} item(s))."
-                )
+                outbound_body = _format_tracked_order_reply(tracked)
                 outbound_payload["assistant_mode"] = "tool_fallback"
                 outbound_payload["tracked_order"] = tracked.model_dump(mode="json")
             except AssistantError:
                 outbound_body = (
-                    f"No order matching '{order_number}' was found for this customer in the store."
+                    f"No order matching '#{order_number}' was found for your account."
+                )
+                outbound_payload["assistant_mode"] = "tool_fallback"
+        elif _ORDER_TRACKING_INTENT_PATTERN.search(payload.message):
+            latest_order_number = db.scalar(
+                select(Order.order_number)
+                .where(
+                    Order.store_id == resolved_store_id,
+                    Order.customer_id == conversation.customer_id,
+                )
+                .order_by(
+                    Order.placed_at.desc(),
+                    Order.created_at.desc(),
+                    Order.id.desc(),
+                )
+                .limit(1)
+            )
+            if latest_order_number:
+                tracked = track_order(
+                    db,
+                    buyer_ctx,
+                    TrackOrderInput(order_number=latest_order_number),
+                    verified_store=demo_store,
+                )
+                outbound_body = _format_tracked_order_reply(tracked)
+                outbound_payload["assistant_mode"] = "tool_fallback"
+                outbound_payload["tracked_order"] = tracked.model_dump(mode="json")
+            else:
+                outbound_body = (
+                    "You haven't placed an order with us yet. "
+                    "Tell me what you're looking for and I'll help you browse our catalogue!"
                 )
                 outbound_payload["assistant_mode"] = "tool_fallback"
         else:
@@ -796,22 +865,21 @@ async def send_simulator_message(
                     f" under {max_price}" if max_price is not None else ""
                 )
                 outbound_body = (
-                    f"Found {len(cards)} active product(s){price_note} in the live store catalogue. "
+                    f"Found {len(cards)} active product(s){price_note} in our catalogue. "
                     "Select a product and quantity below to check stock and order:"
                 )
                 outbound_payload["assistant_mode"] = "tool_fallback"
                 outbound_payload["products"] = cards
             elif explicit_browse or min_price is not None or max_price is not None:
                 outbound_body = (
-                    "No active products matched your search in the live store catalogue. "
+                    "No active products matched your search. "
                     "Try a broader keyword or ask \"Show me all products\"."
                 )
                 outbound_payload["assistant_mode"] = "tool_fallback"
             else:
                 outbound_body = (
-                    "The live AI chat model is currently unavailable. "
-                    "You can still search live products directly (e.g. \"Show me silver earrings under 500\"), "
-                    "check stock, or track an existing CHK-/ORD- order number."
+                    "Hi! I can help you browse products (e.g. \"Show me silver earrings under 500\"), "
+                    "check live stock, place an order, or check your order status (e.g. \"Where is my order?\")."
                 )
                 outbound_payload["assistant_mode"] = "provider_unavailable"
 
@@ -1080,6 +1148,25 @@ def simulator_confirm_order(
     outbound_time = datetime.now(timezone.utc)
     if outbound_time <= inbound_time:
         outbound_time = inbound_time + timedelta(microseconds=1)
+    items_summary = ", ".join(
+        f"{item.product_name} × {item.quantity}" for item in order_result.items
+    )
+    total_text = _format_whatsapp_money(
+        order_result.total_amount, order_result.currency
+    )
+    confirmation_body = "\n".join(
+        [
+            "Your order has been placed successfully!",
+            "",
+            f"Order ID: #{order_result.order_number}",
+            f"Item: {items_summary}",
+            f"Total: {total_text}",
+            f"Delivery Address: {payload.delivery_address}",
+            f"Status: {str(order_result.status).capitalize()}",
+            "",
+            "Thank you for shopping with us! You can message us anytime to check your order status.",
+        ]
+    )
     outbound_msg = Message(
         store_id=resolved_store_id,
         conversation_id=conversation.id,
@@ -1087,14 +1174,11 @@ def simulator_confirm_order(
         direction="outbound",
         sender_type="ai",
         message_type="interactive",
-        body=(
-            f"Order confirmed! Order #{order_result.order_number} · "
-            f"Total: {order_result.total_amount} {order_result.currency} · "
-            f"Status: {order_result.status}."
-        ),
+        body=confirmation_body,
         payload_json={
             "demo_mode": True,
             "action": "order_confirmed",
+            "delivery_address": payload.delivery_address,
             "order": order_result.model_dump(mode="json"),
         },
         sent_at=outbound_time,

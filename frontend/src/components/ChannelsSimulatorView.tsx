@@ -7,7 +7,6 @@ import React, {
   useRef,
   useState,
 } from "react";
-import Link from "next/link";
 import {
   ApiError,
   checkWhatsAppSimulatorStock,
@@ -47,6 +46,7 @@ import {
 const SAMPLE_PROMPTS = [
   "Show me silver earrings under 500.",
   "Show me all products",
+  "Where is my order?",
 ] as const;
 
 function generateUuidV4(): string {
@@ -508,14 +508,6 @@ export function ChannelsSimulatorView() {
             sending external WhatsApp Cloud API messages.
           </span>
         </div>
-        <div className="flex items-center gap-3 text-[11px] font-semibold">
-          <Link href="/orders" className="text-amber-900 underline">
-            Seller Orders
-          </Link>
-          <Link href="/inventory" className="text-amber-900 underline">
-            Inventory
-          </Link>
-        </div>
       </div>
 
       {!isDemoStoreActive && demoStore ? (
@@ -930,31 +922,36 @@ export function ChannelsSimulatorView() {
                             </div>
                           ) : null}
 
-                          {/* Persisted Order Confirmation Card */}
+                          {/* Persisted WhatsApp Order Summary Card (buyer-facing, no seller/inventory links) */}
                           {!isBuyer && isOrderConfirmed && payload.order ? (
-                            <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-mono text-xs font-bold text-slate-900">
-                                  {payload.order.order_number}
+                            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2">
+                              <div className="min-w-0">
+                                <span className="font-mono text-xs font-semibold text-slate-900">
+                                  #{payload.order.order_number}
                                 </span>
-                                <OrderStatusBadge status={payload.order.status} />
+                                {payload.order.items.length > 0 &&
+                                !msg.body?.startsWith(
+                                  "Your order has been placed successfully!"
+                                ) ? (
+                                  <p className="mt-0.5 text-xs text-slate-700">
+                                    {payload.order.items
+                                      .map(
+                                        (item) =>
+                                          `${item.product_name} × ${item.quantity}`
+                                      )
+                                      .join(", ")}{" "}
+                                    ·{" "}
+                                    {formatMoney(
+                                      payload.order.total_amount,
+                                      payload.order.currency
+                                    )}
+                                    {payload.delivery_address
+                                      ? ` · ${payload.delivery_address}`
+                                      : ""}
+                                  </p>
+                                ) : null}
                               </div>
-                              <p className="mt-1.5 text-xs font-semibold text-slate-900">
-                                Total:{" "}
-                                {formatMoney(
-                                  payload.order.total_amount,
-                                  payload.order.currency
-                                )}{" "}
-                                ({payload.order.currency})
-                              </p>
-                              <div className="mt-2.5 flex flex-wrap gap-3 text-[11px] font-semibold text-emerald-800">
-                                <Link href="/orders" className="underline">
-                                  View in Seller Orders →
-                                </Link>
-                                <Link href="/inventory" className="underline">
-                                  Check Updated Inventory →
-                                </Link>
-                              </div>
+                              <OrderStatusBadge status={payload.order.status} />
                             </div>
                           ) : null}
                         </div>

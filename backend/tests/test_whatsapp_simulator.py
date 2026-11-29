@@ -803,3 +803,109 @@ def test_whatsapp_simulator_query_counts_and_preview_pagination_efficiency(
         assert len(sql_statements) <= 15
     finally:
         event.remove(engine, "before_cursor_execute", _count_sql)
+
+
+def test_whatsapp_simulator_buyer_friendly_confirmation_and_natural_order_tracking(
+    simulator_env,
+):
+    client, ids, install_provider = simulator_env
+    store_id = str(ids["demo_store_id"])
+
+    # Buyer A with no orders yet receives truthful DB-backed response on tracking query
+    start_a = client.post(
+        "/api/v1/simulator/whatsapp/conversations",
+        json={"store_id": store_id, "name": "Meera Nair", "phone": "+919876500301"},
+    )
+    assert start_a.status_code == 201
+    conv_a = start_a.json()["conversation"]["id"]
+
+    install_provider(
+        FakeBuyerAssistantProvider(
+            [AssistantProviderError("Gemini service unavailable (HTTP 503).")]
+        )
+    )
+    no_order_track = client.post(
+        f"/api/v1/simulator/whatsapp/conversations/{conv_a}/messages",
+        json={"store_id": store_id, "message": "Where is my order?"},
+    )
+    assert no_order_track.status_code == 200
+    no_order_body = no_order_track.json()["appended_messages"][1]["body"]
+    assert "haven't placed an order" in no_order_body.lower()
+
+    # Buyer B places an order -> natural WhatsApp confirmation without seller/inventory links
+    start_b = client.post(
+        "/api/v1/simulator/whatsapp/conversations",
+        json={"store_id": store_id, "name": "Kiran Patel", "phone": "+919876500302"},
+    )
+    assert start_b.status_code == 201
+    conv_b = start_b.json()["conversation"]["id"]
+
+    checkout_token = uuid.uuid4()
+    confirm_resp = client.post(
+        f"/api/v1/simulator/whatsapp/conversations/{conv_b}/confirm-order",
+        json={
+            "store_id": store_id,
+            "checkout_token": str(checkout_token),
+            "product_id": str(ids["drops_id"]),
+            "quantity": 1,
+            "delivery_address": "Mayapuri, New Delhi",
+        },
+    )
+    assert confirm_resp.status_code == 201
+    confirm_json = confirm_resp.json()
+    order_info = confirm_json["order"]
+    outbound_confirm = confirm_json["appended_messages"][1]
+    confirm_text = outbound_confirm["body"]
+
+    assert "Your order has been placed successfully!" in confirm_text
+    assert f"Order ID: #{order_info['order_number']}" in confirm_text
+    assert "Handmade Silver Drop Earrings × 1" in confirm_text
+    assert "Total: ₹499" in confirm_text
+    assert "Delivery Address: Mayapuri, New Delhi" in confirm_text
+    assert "Status: Pending" in confirm_text
+    assert "Thank you for shopping with us!" in confirm_text
+    assert "Seller Orders" not in confirm_text
+    assert "Updated Inventory" not in confirm_text
+    assert outbound_confirm["payload_json"]["delivery_address"] == "Mayapuri, New Delhi"
+
+    # Seller updates order status to confirmed in seller API -> buyer tracking reflects live DB status
+    patch_resp = client.patch(
+        f"/api/v1/orders/{order_info['order_id']}?store_id={store_id}",
+        json={"status": "confirmed"},
+    )
+    assert patch_resp.status_code == 200
+
+    for prompt in (
+        "Where is my order?",
+        "Track my order.",
+        "What is my order status?",
+    ):
+        install_provider(
+            FakeBuyerAssistantProvider(
+                [AssistantProviderError("Gemini service unavailable (HTTP 503).")]
+            )
+        )
+        track_resp = client.post(
+            f"/api/v1/simulator/whatsapp/conversations/{conv_b}/messages",
+            json={"store_id": store_id, "message": prompt},
+        )
+        assert track_resp.status_code == 200
+        track_msg = track_resp.json()["appended_messages"][1]
+        assert f"#{order_info['order_number']}" in track_msg["body"]
+        assert "Status: Confirmed" in track_msg["body"]
+        assert track_msg["payload_json"]["tracked_order"]["status"] == "confirmed"
+        assert "delivered by" not in track_msg["body"].lower()
+        assert "awb" not in track_msg["body"].lower()
+
+    # Buyer A still cannot see Buyer B's order
+    install_provider(
+        FakeBuyerAssistantProvider(
+            [AssistantProviderError("Gemini service unavailable (HTTP 503).")]
+        )
+    )
+    cross_track = client.post(
+        f"/api/v1/simulator/whatsapp/conversations/{conv_a}/messages",
+        json={"store_id": store_id, "message": "What is my order status?"},
+    )
+    assert cross_track.status_code == 200
+    assert order_info["order_number"] not in cross_track.json()["appended_messages"][1]["body"]
