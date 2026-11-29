@@ -1,352 +1,392 @@
 # KartAI Commerce Bridge
 
-**Team 01-Encoder**
+<p align="center">
+  <strong>Live Demo:</strong>
+  <a href="https://kart-ai-commerce-bridge-8muw.vercel.app/">https://kart-ai-commerce-bridge-8muw.vercel.app/</a>
+</p>
 
-KartAI Commerce Bridge is a full-stack, multi-tenant commerce operations platform uniting a **Next.js 16** Seller Dashboard and Buyer Storefront with a **FastAPI + SQLAlchemy 2.x + Supabase PostgreSQL** backend, an operational **WhatsApp-style commerce simulator**, and a role-scoped **Seller AI Assistant** backed by Google Gemini and a deterministic database-backed fallback.
+<p align="center">
+  <strong>INSTAGRAM API INTEGRATION IS IMPLEMENTED AND CONNECTED.</strong>
+  <br />
+  Live Instagram DM integration and the related commerce workflow are part of the project.
+</p>
 
----
+<p align="center">
+  <a href="https://drive.google.com/drive/folders/1OB8woyvJ4hjQSWWSF-Imje7dEqvDJ7fw"><strong>Presentation (PPT) and Demo Video — Google Drive</strong></a>
+</p>
 
-## Problem Statement
-
-Independent and growing retail businesses often run storefront orders, inventory spreadsheets, and customer messaging across disconnected tools:
-
-- Stock counts drift when chat orders and storefront orders are tracked manually without row-level concurrency locks.
-- Sellers spend significant time answering repetitive buyer inquiries ("What is available under ₹500?", "Is this item in stock?", "Where is my order?") or summarizing daily orders, realized sales, and low-stock items.
-- Unbounded LLM retries or free-tier quota limits can stall interactive seller and buyer workflows if there is no deterministic database-backed fallback.
-
-## Solution & Key Features
-
-KartAI Commerce Bridge centralizes catalog, inventory, customer, order, storefront checkout, and AI-assisted workflows on top of a single store-scoped PostgreSQL database:
-
-- **Store-Isolated Operations API**: Every `/api/v1/*` operational route enforces strict `store_id` isolation using composite store-scoped foreign keys.
-- **Seller Operations Dashboard**: Live overview KPIs, product CRUD with soft deactivation, atomic stock adjustments, order lifecycle transitions, and customer profiles.
-- **Buyer Storefront & Idempotent Checkout**: Public demo-store catalog (`/shop`), persistent cart, pre-checkout live stock verification, client-generated `checkout_token` idempotency, row-locked (`SELECT ... FOR UPDATE`) stock deduction, and server-side total calculation (`/shop/checkout`).
-- **Seller AI Assistant (`/assistant`)**: Live Google Gemini (`gemini-3.8-flash`) integration with read-only seller tools (`get_todays_orders`, `get_sales_summary`, `get_low_stock_products`) plus an automatic **deterministic database-backed fallback** on quota/rate-limit (`429`), timeout (`504`/`408`), or temporary provider outage (`5xx`/network errors), clearly badged in both the API payload and UI as **`Database-backed fallback`**.
-- **WhatsApp Commerce Simulator (`/channels`)**: Interactive browser-based WhatsApp thread simulator backed by persisted `channels`, `conversations`, and `messages` tables, bounded 5-second Gemini latency, deterministic live-catalog/order-tracking fallback, in-chat stock checks, and idempotent order confirmation. *(Note: this is a local simulator and does not send external WhatsApp messages via Meta Cloud API.)*
+**Team:** 01-Encoder  
+**Project:** KartAI Commerce Bridge  
+**Repository:** [Tarini-Ag/KartAI-Commerce-Bridge](https://github.com/Tarini-Ag/KartAI-Commerce-Bridge)
 
 ---
 
-## Architecture Overview
+## Project Overview
+
+KartAI Commerce Bridge is an AI-assisted commerce operations platform designed to help small and growing businesses manage products, inventory, orders, customers, and customer conversations from one connected workspace. It combines a Next.js seller dashboard and buyer storefront with a FastAPI backend and Supabase PostgreSQL database. Instagram messaging integration connects conversational interactions with the commerce workflow. The project also includes a WhatsApp-style simulator for demonstrating chat-based commerce without sending real WhatsApp messages through Meta's WhatsApp Cloud API.
+
+## The Problem
+
+Small sellers often manage product catalogues, stock levels, orders, and customer questions across disconnected tools. This creates repetitive work, delayed responses, inconsistent inventory, and difficulty tracking orders that originate from social conversations.
+
+## Our Solution
+
+KartAI brings core store operations into one system and adds AI-assisted, conversational workflows. Sellers can manage their store through a dashboard, buyers can browse and place orders through a storefront, and Instagram DM integration supports social-commerce interactions. AI assistance helps with routine seller questions and can fall back to database-backed responses for supported tasks when the language-model provider is unavailable.
+
+## Demo Resources
+
+The Google Drive folder contains the project presentation and recorded walkthrough:
+
+- [Open the PPT and Demo Video folder](https://drive.google.com/drive/folders/1OB8woyvJ4hjQSWWSF-Imje7dEqvDJ7fw)
+- `01-Encoder (PPT).pdf` — project presentation
+- `Kart AI Bridge.mp4` — product demonstration video
+- `Kart AI Bridge GitHub and Deployment Link..docx` — repository and deployment references
+
+## Live Deployment
+
+| Component | URL |
+| --- | --- |
+| **Frontend** | [KartAI Commerce Bridge](https://kart-ai-commerce-bridge-8muw.vercel.app/) |
+| **Backend API** | [FastAPI service](https://kart-ai-commerce-bridge.vercel.app/) |
+| **API documentation** | [Swagger UI](https://kart-ai-commerce-bridge.vercel.app/docs) |
+| **Backend health** | [GET /health](https://kart-ai-commerce-bridge.vercel.app/health) |
+| **Database health** | [GET /health/db](https://kart-ai-commerce-bridge.vercel.app/health/db) |
+
+The backend health endpoint and database health endpoint have returned successful responses in deployment checks. The production demo-store discovery endpoint is environment-gated and may return `404` when `APP_ENV=production`; this does not mean the general API or database is offline. If the dashboard cannot restore its store automatically, use the store connection option in the application with the configured store UUID. Do not assume every interactive workflow is available solely because the health checks pass; verify the specific workflow in the live demo.
+
+---
+
+## Key Features
+
+### Seller Operations Dashboard
+
+- Store overview with order, sales, product, and inventory indicators.
+- Product catalogue management, including create, update, search, filtering, and soft deactivation.
+- Inventory tracking, low-stock indicators, and stock adjustments.
+- Order list, order details, status transitions, and customer associations.
+- Customer directory and customer order history.
+- Store connection settings and backend/database health checks.
+
+### Buyer Storefront and Checkout
+
+- Public storefront catalogue with category/search and stock information.
+- Cart and checkout flow with buyer contact and delivery details.
+- Server-side price and stock validation before order creation.
+- Idempotent checkout handling to reduce duplicate orders.
+- Transactional inventory deduction and stock restoration when an eligible order is cancelled.
+
+### Instagram Messaging Integration
+
+- Instagram API integration is implemented and connected.
+- Supports the project's live Instagram DM commerce workflow.
+- Backend integration includes webhook handling and automated response configuration.
+- Instagram credentials and webhook settings are supplied through backend environment variables; secrets must never be committed to the repository.
+
+### AI Seller Assistant
+
+- Natural-language assistance for supported seller operations, such as today's orders, sales summaries, and low-stock products.
+- Google Gemini integration for AI-generated responses.
+- Deterministic, database-backed fallback for supported intents when the model provider is rate-limited, times out, or is temporarily unavailable.
+- Responses identify when the database-backed fallback is being used rather than presenting it as an LLM response.
+
+### WhatsApp-Style Commerce Simulator
+
+- Interactive chat simulator for product discovery, stock checks, order tracking, and in-chat order confirmation.
+- Uses the same catalogue, inventory, and order services as the rest of the application.
+- **This is a simulator only. It does not send real WhatsApp messages through Meta WhatsApp Cloud API.**
+
+---
+
+## Architecture
 
 ```mermaid
-flowchart TB
-    Seller["Seller Browser (localhost:3000)"] -->|"Seller Dashboard & Copilot UI"| NextFE["Next.js 16 App Router Frontend"]
-    Buyer["Buyer Browser (/shop & /channels)"] -->|"Storefront & WhatsApp Simulator UI"| NextFE
-    NextFE -->|"REST JSON (CORS: localhost:3000, 127.0.0.1:3000)"| FastAPI["FastAPI Backend (127.0.0.1:8000)"]
-
-    subgraph Backend["Backend Services (backend/app)"]
-        FastAPI --> Ops["CRUD & Storefront Routers (/api/v1)"]
-        FastAPI --> SellerAI["Seller Assistant Route (/api/v1/assistant/seller/chat)"]
-        FastAPI --> Sim["WhatsApp Simulator Route (/api/v1/simulator/whatsapp)"]
-        SellerAI -->|"Primary LLM (30s timeout)"| LLM["Gemini / OpenAI Adapter"]
-        Sim -->|"Bounded LLM (5s fail-fast)"| LLM
-        SellerAI -->|"On 429 / Timeout / 5xx"| SellerFB["Seller Deterministic Fallback"]
-        Sim -->|"On 429 / Timeout / 5xx"| BuyerFB["Buyer Deterministic Fallback"]
-        Ops --> DB[("Supabase PostgreSQL")]
-        SellerFB -->|"Read-only seller tools"| DB
-        BuyerFB -->|"Read-only buyer tools"| DB
-        LLM -.->|"Tool calls"| DB
-    end
+flowchart TD
+    Seller[Seller] --> FE[Next.js Dashboard]
+    Buyer[Buyer] --> FE
+    Instagram[Instagram DMs] <--> Meta[Instagram Platform / Webhooks]
+    Meta <--> API[FastAPI Backend]
+    FE -->|REST API| API
+    API --> DB[(Supabase PostgreSQL)]
+    API <--> Gemini[Google Gemini]
+    API --> Fallback[Database-backed AI fallback]
+    Simulator[WhatsApp-style Simulator UI] --> FE
+    FE --> API
 ```
+
+### Main Components
+
+| Layer | Technology | Responsibility |
+| --- | --- | --- |
+| Frontend | Next.js App Router, React, TypeScript | Seller dashboard, buyer storefront, chat and integration screens |
+| Backend | Python, FastAPI, Pydantic | REST APIs, business rules, integration webhooks and service orchestration |
+| ORM and migrations | SQLAlchemy, Alembic | Database access and schema management |
+| Database | Supabase PostgreSQL | Stores, products, inventory, customers, orders, conversations and audit data |
+| AI | Google Gemini | Natural-language assistant responses for supported workflows |
+| Fallback | SQLAlchemy/database-backed tools | Reliable responses for supported operational intents when AI is unavailable |
+| Hosting | Vercel | Frontend and deployed backend endpoints |
 
 ---
 
 ## Technology Stack
 
-| Layer | Technologies |
-| :--- | :--- |
-| **Frontend** | Next.js `16.4.6` (App Router), React `19.3.0`, TypeScript `5`, Tailwind CSS `4.3.3` |
-| **Backend API** | FastAPI `0.162.5`, Python `3.10+`, Pydantic `2.14.4`, Uvicorn `0.54.0` |
-| **Database & ORM** | Supabase PostgreSQL (`sslmode=require`), SQLAlchemy `2.0.58`, Alembic `1.20.1`, Psycopg `3.3.9` |
-| **AI & Fallback** | `google-genai` (`2.33.0`, Interactions API), `openai` (`3.60.0`, optional adapter), deterministic SQLAlchemy-backed seller & buyer tool fallbacks |
-| **Testing** | `pytest` (`9.2.0`), FastAPI `TestClient`, ESLint `9`, TypeScript compiler (`tsc --noEmit`) |
+- **Frontend:** Next.js, React, TypeScript, Tailwind CSS
+- **Backend:** Python 3.10+, FastAPI, Uvicorn, Pydantic
+- **Database:** Supabase PostgreSQL
+- **ORM / migrations:** SQLAlchemy 2.x, Alembic, Psycopg
+- **AI:** Google Gemini (`google-genai`); optional OpenAI adapter where configured
+- **Testing and quality:** pytest, FastAPI TestClient, ESLint, TypeScript compiler
+- **Deployment:** Vercel
 
 ---
 
-## Application Modules
+## Repository Structure
 
-### Seller Operations Workspace
-- **Seller Dashboard (`/`)**: Live store metrics (`Total Orders`, `Today's Orders`, `Realized Revenue` vs. `Pending` totals, `Total Products`, `Low-Stock Alerts`), recent orders, daily sales chart, top-selling products, and low-stock watchlist.
-- **Product Management (`/products`)**: Create, edit, inspect, filter by category/status, search, and soft-deactivate (`DELETE`) products without deleting historical order line items.
-- **Inventory Management (`/inventory`)**: Track stock quantities and thresholds (`in_stock`, `low_stock`, `out_of_stock`), filter low-stock items, apply quick `-1`/`+1` steppers, adjust quantities atomically (`available_quantity` or `quantity_delta`), and initialize inventory for untracked products.
-- **Order Management (`/orders`)**: Filter by status (`pending`, `confirmed`, `paid`, `fulfilled`, `cancelled`, `refunded`), search by order number, inspect line items and customer details, and execute validated status transitions (cancelling an order restores inventory once via `stock_restored_at`).
-- **Customer Management (`/customers`)**: Search customer directory, create/edit customer profiles with phone/email normalization and WhatsApp/Instagram handles, and view customer order history (`DELETE` returns `409 Conflict` to preserve historical order integrity).
-- **Seller AI Assistant (`/assistant`)**: Natural-language seller copilot restricted to the configured demo store and `role="seller"`, showing executed tool traces (`Today's Orders`, `Sales Summary`, `Low-Stock Products`), provider/model attribution, or the **`Database-backed fallback`** badge when fallback answers are served.
-- **WhatsApp-Style Commerce Simulator (`/channels`)**: Multi-thread buyer conversation simulator using persisted `channels`, `conversations`, and `messages` rows for interactive product discovery, live stock checks, and in-chat order placement.
-- **Settings (`/settings`)**: Active Store UUID connection manager, backend URL inspection, and `/health` + `/health/db` diagnostics.
-
-### Buyer Storefront
-- **Catalogue (`/shop`)**: Responsive storefront displaying active demo-store products, live stock badges, category and search filters, price range filtering, and slide-over shopping cart drawer.
-- **Checkout (`/shop/checkout`)**: Live pre-submit verification of product prices and stock levels, validation for buyer name, phone, optional email, and delivery address, plus idempotent order submission.
-- **Order Confirmation (`/shop/orders/[orderNumber]`)**: Session-scoped confirmation receipt summarizing order number, status, items, and total amount.
-
----
-
-## Detailed Buyer Order Workflow
-
-### 1. Storefront Checkout (`/shop` → `/shop/checkout`)
-1. The buyer browses active demo-store products on `/shop`, adds items to the client cart, and opens `/shop/checkout`.
-2. Before rendering the summary, `/shop/checkout` re-fetches live product and inventory records (`GET /api/v1/products/{id}`, `GET /api/v1/inventory/product/{id}`) to ensure prices and availability are current.
-3. The browser generates a UUID v4 `checkout_token` for the current cart + buyer payload signature and sends `POST /api/v1/storefront/checkout`.
-4. On the backend (`backend/app/api/v1/storefront.py` + `orders.py`), inside a single database transaction:
-   - Resolves the configured active demo store (`resolve_configured_demo_store`).
-   - Checks idempotency via `CHK-{checkout_token.hex.upper()}`: repeating an identical payload returns HTTP `200` with the existing order; reusing the same `checkout_token` with a different cart or buyer details returns HTTP `409 Conflict`.
-   - Upserts/matches the customer record by normalized phone/email within `store_id`.
-   - Locks each product's `inventory` row (`SELECT ... FOR UPDATE`), verifies active status and sufficient `available_quantity`, deducts inventory, computes `unit_price` and `total_amount` strictly server-side from database `products.price`, creates the `orders` (`pending`) and `order_items` rows, and logs a confirmation message if an active conversation exists.
-5. The frontend clears the cart, stores the confirmation in session state, and navigates to `/shop/orders/CHK-...`.
-6. If a seller later transitions the order to `cancelled` in `/orders` (`PATCH /api/v1/orders/{order_id}`), the backend atomically restores deducted stock once (`stock_restored_at` guard).
-
-### 2. WhatsApp Simulator Order Flow (`/channels`)
-1. A buyer thread is opened or resumed via `POST /api/v1/simulator/whatsapp/conversations`.
-2. Buyer messages (`POST .../messages`) query Gemini with a bounded 5-second timeout (`WHATSAPP_SIMULATOR_GEMINI_TIMEOUT_SECONDS=5.0`, `fail_fast=True`) and fall back immediately to deterministic catalog search or order tracking if Gemini is rate-limited, times out, or is unavailable.
-3. Returned product cards include interactive **Check Stock** (`POST .../check-stock`) and **Confirm Order** (`POST .../confirm-order` with idempotent `checkout_token`) actions backed by the same transactional order/inventory engine.
-
----
-
-## Seller Assistant Supported Queries & Fallback Behavior
-
-The Seller AI Assistant (`POST /api/v1/assistant/seller/chat`) always attempts the configured LLM provider first (`run_assistant_turn`), bound strictly to `context = AssistantContext(store_id=demo_store.id, role="seller")` and read-only tools:
-
-| Seller Intent | Read-Only Tool | Example Prompts |
-| :--- | :--- | :--- |
-| **Orders received today** | `get_todays_orders` | *"How many orders did I receive today?"*, *"Show today's orders"* |
-| **Today's sales summary** | `get_sales_summary` | *"Give me today's sales summary."*, *"What is today's revenue?"* |
-| **Low-stock products** | `get_low_stock_products` | *"Which products are low on stock?"*, *"Show low-stock products"* |
-
-### Fallback & Error Distinction Rules
-- **When fallback triggers**: When Gemini (or the selected provider) fails due to quota/rate limit (`429`, `AssistantProviderRateLimitError`), timeout (`504`/`408`, `AssistantProviderTimeoutError`), or temporary unavailability (`500`/`502`/`503`/network error, `AssistantProviderError`), [seller_fallback.py](file:///c:/Users/tarin/OneDrive/Desktop/KartAI-Commerce-Bridge/backend/app/assistant/seller_fallback.py) executes the matching read-only seller tool(s) against live PostgreSQL data scoped to `demo_store.id`.
-- **No false LLM attribution**: Fallback responses set `assistant_mode: "tool_fallback"`, `provider: "database_fallback"`, `model: "deterministic-seller-tools"`, `fallback_reason`, a `"Database-backed fallback ..."` message header, and a visible amber **`Database-backed fallback`** badge in the chat UI.
-- **Strict role isolation**: Buyer context is explicitly rejected (`AssistantPermissionError`) inside both `authorize_tool_call` and `run_seller_deterministic_fallback`. Cross-store requests (`store_id != demo_store.id`) return HTTP `403`.
-- **Failure separation**:
-  - Unsupported general prompts (not matching the 3 seller intents) still surface the upstream provider error (`429`, `502`, `504`) and log `AIActionLog.error_code = type(provider_exc).__name__`.
-  - Configuration/auth/model-not-found errors (`AssistantConfigurationError` → `503`) and validation/permission errors (`422`/`403`/`404`) never fall back silently.
-  - If the deterministic fallback itself fails, `AIActionLog` records `error_code = "fallback:<ExceptionName>"` (`mode=tool_fallback_failed`) and returns a `"Database-backed fallback ..."` error distinct from upstream provider errors.
-
----
-
-## Database Architecture & Major Entities
-
-All 11 tables live in PostgreSQL (managed by Alembic migration `backend/alembic/versions/1820723047b1_initial_schema.py`) with composite `(store_id, id)` foreign keys for multi-tenant isolation:
-
-| Table | Purpose |
-| :--- | :--- |
-| `sellers` | Seller account metadata and active status |
-| `stores` | Tenant boundary (`seller_id`, `slug`, `default_currency`, `timezone`, `is_active`) |
-| `products` | Store catalog items (`sku`, `name`, `category`, `price`, `currency`, `is_active`) |
-| `inventory` | One-to-one product stock tracking (`available_quantity`, `low_stock_threshold`) |
-| `customers` | Store-scoped customer directory (`name`, normalized `phone`/`email`, `whatsapp_id`, `instagram_id`) |
-| `orders` | Order headers (`order_number`, `status`, `total_amount`, `placed_at`, `stock_restored_at`) |
-| `order_items` | Immutable line-item snapshots (`product_name`, `sku`, `unit_price`, `quantity`, `line_total`) |
-| `channels` | Store channel records (`platform`: `whatsapp`/`instagram`, connection status) |
-| `conversations` | Customer-channel conversation threads (`store_id`, `channel_id`, `customer_id`, `last_message_at`) |
-| `messages` | Inbound/outbound conversation messages (`sender_type`, `body`, `payload_json`, `sent_at`) |
-| `ai_action_logs` | Secret-free audit trail (`action_type`, `execution_status`, `result_summary`, `error_code`, `latency_ms`) |
-
----
-
-## API Route Overview
-
-All operational routes below exist in `backend/app/main.py` and `backend/app/api/v1/`:
-
-### Service & Health
-- `GET /` — Service metadata & discovery links
-- `GET /health` — API liveness check
-- `GET /health/db` — Live PostgreSQL `SELECT 1` connectivity check
-- `GET /api/v1/demo-store` — Development-only configured demo store discovery (`ENABLE_DEMO_STORE=true` and `APP_ENV != "production"`)
-
-### Core Commerce (`/api/v1`)
-- **Products** (`/api/v1/products`):
-  - `POST /api/v1/products`
-  - `GET /api/v1/products` (`store_id`, `page`, `page_size`, `search`, `category`, `is_active`)
-  - `GET /api/v1/products/{product_id}`
-  - `PATCH /api/v1/products/{product_id}`
-  - `DELETE /api/v1/products/{product_id}` (soft deactivation)
-- **Inventory** (`/api/v1/inventory`):
-  - `POST /api/v1/inventory`
-  - `GET /api/v1/inventory` (`store_id`, `stock_status`, `low_stock_only`, `product_id`, pagination)
-  - `GET /api/v1/inventory/product/{product_id}`
-  - `GET /api/v1/inventory/{inventory_id}`
-  - `PATCH /api/v1/inventory/{inventory_id}` (`available_quantity` or atomic `quantity_delta`, `low_stock_threshold`)
-- **Orders** (`/api/v1/orders`):
-  - `POST /api/v1/orders`
-  - `GET /api/v1/orders` (`store_id`, `status`, `search`, `customer_id`, `channel_id`, pagination)
-  - `GET /api/v1/orders/{order_id}`
-  - `GET /api/v1/orders/{order_id}/items`
-  - `PATCH /api/v1/orders/{order_id}` (validated status transitions & single stock restoration on cancel)
-- **Customers** (`/api/v1/customers`):
-  - `POST /api/v1/customers`
-  - `GET /api/v1/customers` (`store_id`, `search`, `name`, `phone`, `email`, pagination)
-  - `GET /api/v1/customers/{customer_id}`
-  - `PATCH /api/v1/customers/{customer_id}`
-  - `DELETE /api/v1/customers/{customer_id}` (returns `409 Conflict` to preserve historical integrity)
-
-### Storefront, AI Assistant & WhatsApp Simulator (`/api/v1`)
-- **Storefront**:
-  - `POST /api/v1/storefront/checkout` — Idempotent demo-store checkout
-- **Seller AI Assistant**:
-  - `POST /api/v1/assistant/seller/chat` — Demo-store seller chat with Gemini + deterministic fallback
-- **WhatsApp Simulator**:
-  - `GET /api/v1/simulator/whatsapp/conversations`
-  - `POST /api/v1/simulator/whatsapp/conversations`
-  - `GET /api/v1/simulator/whatsapp/conversations/{conversation_id}`
-  - `POST /api/v1/simulator/whatsapp/conversations/{conversation_id}/messages`
-  - `POST /api/v1/simulator/whatsapp/conversations/{conversation_id}/check-stock`
-  - `POST /api/v1/simulator/whatsapp/conversations/{conversation_id}/confirm-order`
-
----
-
-## Local Installation & Setup
-
-### Prerequisites
-- **Python**: `3.10+`
-- **Node.js**: `20+` and **npm**
-- **PostgreSQL**: Supabase PostgreSQL (or PostgreSQL 14+ reachable with `sslmode=require`)
-
-### 1. Clone & Install Dependencies
-
-**Windows (PowerShell):**
-```powershell
-git clone https://github.com/Tarini-Ag/KartAI-Commerce-Bridge.git
-cd KartAI-Commerce-Bridge
-
-# Backend virtual environment
-cd backend
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-
-# Frontend dependencies
-cd ..\frontend
-npm.cmd install
+```text
+KartAI-Commerce-Bridge/
+├── backend/
+│   ├── app/
+│   │   ├── api/              # API routers and endpoints
+│   │   ├── models/           # SQLAlchemy models
+│   │   ├── schemas/          # Pydantic schemas
+│   │   ├── services/         # Business logic and integrations
+│   │   └── main.py           # FastAPI application entry point
+│   ├── alembic/              # Database migrations
+│   ├── scripts/              # Demo-store and catalogue seed scripts
+│   ├── tests/                # Backend tests
+│   ├── .env.example          # Backend environment-variable template
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── app/              # Next.js routes
+│   │   ├── components/       # Dashboard and storefront components
+│   │   └── lib/               # API client and shared utilities
+│   └── package.json
+├── render.yaml               # Optional Render Blueprint configuration
+└── README.md
 ```
 
-**macOS / Linux:**
+---
+
+## Run Locally
+
+### Prerequisites
+
+- Python 3.10 or newer
+- Node.js 20 or newer and npm
+- A PostgreSQL database (Supabase PostgreSQL is supported)
+- API credentials for any external AI or Instagram integration you intend to run locally
+
+### 1. Clone the repository
+
 ```bash
 git clone https://github.com/Tarini-Ag/KartAI-Commerce-Bridge.git
 cd KartAI-Commerce-Bridge
+```
 
+### 2. Install backend dependencies
+
+**Windows (PowerShell):**
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
+
+**macOS / Linux:**
+
+```bash
 cd backend
 python3 -m venv .venv
-./.venv/bin/python -m pip install -r requirements.txt
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
 
-cd ../frontend
+### 3. Configure backend environment
+
+Copy `backend/.env.example` to `backend/.env` and fill in the values for your own environment. At minimum, configure the database connection and the required application settings.
+
+Example variable names (values are intentionally omitted):
+
+```dotenv
+APP_ENV=development
+DATABASE_URL=
+CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+ENABLE_DEMO_STORE=true
+DEMO_STORE_ID=
+ASSISTANT_PROVIDER=gemini
+GEMINI_API_KEY=
+INSTAGRAM_WEBHOOK_ENABLED=true
+INSTAGRAM_AUTO_REPLY_ENABLED=true
+INSTAGRAM_APP_SECRET=
+INSTAGRAM_WEBHOOK_VERIFY_TOKEN=
+INSTAGRAM_ACCESS_TOKEN=
+INSTAGRAM_BUSINESS_ACCOUNT_ID=
+INSTAGRAM_STORE_ID=
+```
+
+Use the exact variable names and defaults in `backend/.env.example` as the source of truth. Some features require additional provider-specific settings. Never commit `.env`, access tokens, app secrets, database passwords, or webhook verification tokens.
+
+### 4. Set up the database
+
+From the `backend/` directory, activate the virtual environment and run:
+
+```bash
+alembic upgrade head
+```
+
+If you are creating a fresh development database, use the repository's seed scripts to create the demo seller/store and sample catalogue. Check each script's `--help` output before running it; catalogue seeding should only be performed against a database where you intend to add demo data.
+
+### 5. Start the backend
+
+From `backend/`:
+
+```bash
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+The API will be available at `http://127.0.0.1:8000`. Interactive API documentation is available at `http://127.0.0.1:8000/docs`.
+
+### 6. Install and start the frontend
+
+Open a second terminal:
+
+```bash
+cd frontend
 npm install
 ```
 
-> **Windows Note (Psycopg 3 + Smart App Control):** If Windows Application Control blocks the unsigned `psycopg_binary` DLL when running Python commands, install the signed PostgreSQL/psqlODBC `libpq.dll` (for example `C:\Program Files\psqlODBC\1800\bin`) and set `PSYCOPG_IMPL=python` with that `bin` directory prepended to `PATH` in your shell before running Alembic, seed scripts, Uvicorn, or `pytest`.
+Create `frontend/.env.local` using the following local values:
+
+```dotenv
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8000
+NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000
+```
+
+Then start the development server:
+
+```bash
+npm run dev
+```
+
+Open `http://localhost:3000`.
 
 ---
 
-## Environment Variable Configuration
+## Deployment Configuration
 
-Copy the tracked example files to local `.env` / `.env.local` files (both are gitignored; never commit real credentials):
+The currently published frontend and backend use separate Vercel project deployments.
 
-- **Backend**: Copy `backend/.env.example` → `backend/.env`
-  - `CORS_ORIGINS`: Comma-separated allowed origins (defaults to `http://localhost:3000,http://127.0.0.1:3000`)
-  - `HOST` / `PORT`: Backend bind host/port (`127.0.0.1:8000`)
-  - `DATABASE_URL`: PostgreSQL connection string (`postgresql://USER:PASSWORD@HOST:5432/postgres?sslmode=require`)
-  - `APP_ENV`: `development` (demo store, assistant, storefront, and simulator routes return `404` when `production`)
-  - `ENABLE_DEMO_STORE` & `DEMO_STORE_ID`: Set automatically by `seed_demo_store.py --configure-env`
-  - `ASSISTANT_PROVIDER`: `gemini` or `openai`
-  - `GEMINI_API_KEY`, `GEMINI_MODEL` (`gemini-3.8-flash`), `GEMINI_TIMEOUT_SECONDS` (`30.0`)
-  - `WHATSAPP_SIMULATOR_GEMINI_TIMEOUT_SECONDS`: Bounded simulator timeout (`5.0`)
-  - `OPENAI_API_KEY`, `OPENAI_MODEL` (`gpt-6-luna`), optional `OPENAI_TIMEOUT_SECONDS`
-- **Frontend**: Copy `frontend/.env.example` → `frontend/.env.local` (optional; defaults to `http://127.0.0.1:8000`)
-  - `NEXT_PUBLIC_API_URL=http://127.0.0.1:8000`
-  - `NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000`
-  - Optional `NEXT_PUBLIC_STORE_ID` to pre-bind a store UUID
+### Frontend environment variables
+
+Configure these in the **frontend Vercel project**:
+
+```dotenv
+NEXT_PUBLIC_API_URL=https://kart-ai-commerce-bridge.vercel.app
+NEXT_PUBLIC_API_BASE_URL=https://kart-ai-commerce-bridge.vercel.app
+```
+
+### Backend environment variables
+
+Configure these in the **backend Vercel project** using the backend environment template and the values for your own services. Common variables include:
+
+- `DATABASE_URL`
+- `CORS_ORIGINS`
+- `CORS_ORIGIN_REGEX` (if preview deployments need to be allowed)
+- `APP_ENV`
+- `ENABLE_DEMO_STORE`
+- `DEMO_STORE_ID`
+- AI provider credentials
+- Instagram webhook and messaging credentials
+
+Do not put backend secrets in frontend environment variables. Variables prefixed with `NEXT_PUBLIC_` are embedded into client-side code and must be treated as public.
+
+### Production demo-store note
+
+The `GET /api/v1/demo-store` discovery endpoint is environment-gated in the backend and is documented as unavailable when `APP_ENV=production`. Therefore, a successful `/health` or `/health/db` response does not guarantee that automatic demo-store discovery will work. To use this endpoint in production, the route's environment guard must be reviewed and changed deliberately with appropriate access restrictions. Do not switch the public backend to development mode as a workaround.
 
 ---
 
-## Database Migration & Demo Catalogue Seeding
+## API Overview
 
-Run Alembic migrations and the two idempotent development seed scripts from `backend/`:
+The backend exposes service health and store-scoped commerce APIs. The exact routes and request schemas are documented in the deployed [Swagger UI](https://kart-ai-commerce-bridge.vercel.app/docs).
 
-```powershell
-cd backend
+Common API groups include:
 
-# Optional on Windows if Application Control blocks psycopg_binary:
-$env:PATH = "C:\Program Files\psqlODBC\1800\bin;$env:PATH"
-$env:PSYCOPG_IMPL = "python"
+- **Health:** `/health`, `/health/db`
+- **Products:** `/api/v1/products`
+- **Inventory:** `/api/v1/inventory`
+- **Orders:** `/api/v1/orders`
+- **Customers:** `/api/v1/customers`
+- **Storefront checkout:** `/api/v1/storefront/checkout`
+- **Seller AI assistant:** `/api/v1/assistant/seller/chat`
+- **WhatsApp-style simulator:** `/api/v1/simulator/whatsapp/*`
+- **Instagram integration:** webhook and messaging routes configured in the backend integration module
 
-# 1. Apply PostgreSQL schema (11 tables)
-.\.venv\Scripts\python.exe -m alembic upgrade head
-
-# 2. Seed KartAI Demo Seller & KartAI Demo Store and write DEMO_STORE_ID to backend/.env
-.\.venv\Scripts\python.exe scripts\seed_demo_store.py --configure-env
-
-# 3. Idempotently seed 16 Indian e-commerce products + inventory (add --reset-stock to restore default stock)
-.\.venv\Scripts\python.exe scripts\seed_demo_catalogue.py
-```
+Use `/docs` for the currently registered routes and schemas; route availability can vary with environment configuration.
 
 ---
 
-## Running Backend & Frontend
+## Testing and Build Checks
 
-**Terminal 1 — FastAPI Backend (`http://127.0.0.1:8000`):**
-```powershell
-cd backend
-$env:PATH = "C:\Program Files\psqlODBC\1800\bin;$env:PATH"
-$env:PSYCOPG_IMPL = "python"
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+### Backend
+
+From `backend/` with the virtual environment activated:
+
+```bash
+python -m pytest -q
 ```
 
-**Terminal 2 — Next.js Frontend (`http://localhost:3000` or `http://127.0.0.1:3000`):**
-```powershell
-cd frontend
-npm.cmd run dev
+### Frontend
+
+From `frontend/`:
+
+```bash
+npx tsc --noEmit
+npm run lint
+npm run build
 ```
 
-For a production build and start on Windows:
-```powershell
-cd frontend
-.\node_modules\.bin\next.cmd build --webpack
-npm.cmd run start
-```
-
----
-
-## Testing & Verification
-
-### Backend (`pytest`)
-```powershell
-cd backend
-$env:PATH = "C:\Program Files\psqlODBC\1800\bin;$env:PATH"
-$env:PSYCOPG_IMPL = "python"
-.\.venv\Scripts\python.exe -m pytest -q
-```
-Verified result: **`97 passed`** across API integration tests (`products`, `inventory`, `orders`, `customers`, `demo-store`, `storefront_checkout`, `assistant_seller_chat`, `whatsapp_simulator`) and assistant tool/provider unit tests (`assistant_tools`, `assistant_service`, `gemini_provider`).
-
-### Frontend (`TypeScript`, `ESLint`, `Next.js Build`)
-```powershell
-cd frontend
-.\node_modules\.bin\tsc.cmd --noEmit
-npm.cmd run lint
-.\node_modules\.bin\next.cmd build --webpack
-```
-Verified results: `tsc --noEmit` (`0` errors), `eslint` (`0` errors), and `next build --webpack` (`14/14` routes built).
+The production build and TypeScript check were verified during the deployment preparation. Run the commands above again after making local changes or changing dependencies.
 
 ---
 
 ## Demo Walkthrough
 
-1. Open `http://localhost:3000/` — `StoreProvider` probes `/health`, `/health/db`, and `/api/v1/demo-store`, auto-connects **KartAI Demo Store**, and displays live metrics, recent orders, and low-stock alerts.
-2. Browse **Products** (`/products`) and **Inventory** (`/inventory`) to inspect the 16 seeded Indian e-commerce SKUs and 3 intentional low-stock alerts (`Ajrakh Handblock Modal Stole`, `Handmade Silver Drop Earrings`, `Lucknowi Chikankari Pastel Kurta`).
-3. Open **Shop** (`/shop`), add an item to the cart, proceed to `/shop/checkout`, submit buyer details, observe the confirmation page (`/shop/orders/CHK-...`), then inspect the new `Pending` order in `/orders` and cancel it to watch stock restore automatically.
-4. Open **AI Assistant** (`/assistant`) and click the starter prompts (*"How many orders did I receive today?"*, *"Give me today's sales summary."*, *"Which products are low on stock?"*). When Gemini is available it responds directly; when Gemini quota is exhausted (`429`), times out (`504`), or is unavailable (`5xx`), the **`Database-backed fallback`** answers from live database results.
-5. Open **Channels** (`/channels`), open or start a buyer chat in the WhatsApp Simulator, ask `"Show me silver earrings under 500."`, run **Check Stock**, and confirm an order in-thread.
+1. Open the [live dashboard](https://kart-ai-commerce-bridge-8muw.vercel.app/).
+2. Connect or restore the configured store using the store connection control if automatic store discovery is unavailable in the production environment.
+3. Explore **Products**, **Inventory**, **Orders**, and **Customers** to see the core seller workflows.
+4. Open the buyer storefront and test product browsing, cart, and checkout if the configured demo-store workflow is enabled in the deployment.
+5. Open **Instagram DM** to demonstrate the implemented Instagram messaging integration using the connected Instagram account.
+6. Open **AI Assistant** to try supported seller queries, such as today's orders, sales summary, and low-stock products.
+7. Open **Channels** to demonstrate the WhatsApp-style simulator. This is an in-app simulation, not a live WhatsApp Cloud API connection.
+
+For the recorded walkthrough and presentation, use the [Google Drive demo folder](https://drive.google.com/drive/folders/1OB8woyvJ4hjQSWWSF-Imje7dEqvDJ7fw).
 
 ---
 
-## Project Limitations & Future Scope
+## Security Notes
 
-- **WhatsApp Simulator Only**: The `/channels` interface and `/api/v1/simulator/whatsapp/*` endpoints simulate WhatsApp commerce locally inside PostgreSQL. Meta WhatsApp Cloud API webhooks, outbound WhatsApp message delivery, and Instagram messaging webhooks are **not** operational in this release.
-- **LLM Provider & Fallback Scope**: Gemini is an optional live provider. When Gemini is unavailable or hits free-tier limits, deterministic database-backed fallback covers supported seller operational questions (`get_todays_orders`, `get_sales_summary`, `get_low_stock_products`) and supported buyer catalog search / order-tracking queries—general open-ended chat queries require a working LLM provider key and quota.
-- **Demo Mode Scoping**: Storefront, Seller Assistant, WhatsApp Simulator, and Demo Store discovery are restricted to the single server-configured demo store (`APP_ENV != "production"` and `ENABLE_DEMO_STORE=true`) pending full seller authentication.
-- **Future Scope**: Live Meta WhatsApp & Instagram webhooks, seller authentication/RBAC, payment gateway integration, and **Tanu** voice commerce integration (not yet implemented).
+- Keep `.env`, `.env.local`, tokens, API keys, database credentials, and Meta app secrets out of Git.
+- Use server-side environment variables for backend-only credentials.
+- Treat all `NEXT_PUBLIC_` variables as public.
+- Restrict CORS to the frontend origins that should access the API.
+- Keep store-scoped access controls enabled for operational APIs.
+- Do not expose development-only routes by setting the production service to development mode.
 
 ---
 
-## Team Credits (Team 01-Encoder)
+## Team — 01-Encoder
 
 - **Tarini Agarwal** — Team Lead
 - **Daksh Tekwani** — Team Member
+
+---
+
+## Links
+
+- **Live Demo:** https://kart-ai-commerce-bridge-8muw.vercel.app/
+- **GitHub Repository:** https://github.com/Tarini-Ag/KartAI-Commerce-Bridge
+- **Presentation and Demo Video:** https://drive.google.com/drive/folders/1OB8woyvJ4hjQSWWSF-Imje7dEqvDJ7fw
+- **Backend API Docs:** https://kart-ai-commerce-bridge.vercel.app/docs
