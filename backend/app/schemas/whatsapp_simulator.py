@@ -16,7 +16,7 @@ from app.schemas.storefront import StorefrontCheckoutResponse
 
 
 class SimulatorCustomerSummary(BaseModel):
-    """Minimal buyer profile attached to a simulated WhatsApp thread."""
+    """Minimal buyer profile attached to a simulated channel thread."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -24,6 +24,7 @@ class SimulatorCustomerSummary(BaseModel):
     name: str | None
     phone: str | None
     whatsapp_id: str | None
+    instagram_id: str | None = None
 
 
 class SimulatorMessageResponse(BaseModel):

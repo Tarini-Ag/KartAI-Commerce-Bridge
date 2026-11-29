@@ -1,0 +1,49 @@
+services:
+  - type: web
+    name: kartai-commerce-bridge-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.10.11"
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: CORS_ORIGIN_REGEX
+        sync: false
+      - key: APP_ENV
+        sync: false
+      - key: ENABLE_DEMO_STORE
+        sync: false
+      - key: DEMO_STORE_ID
+        sync: false
+      - key: ASSISTANT_PROVIDER
+        value: gemini
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: GEMINI_TIMEOUT_SECONDS
+        value: "30.0"
+      - key: WHATSAPP_SIMULATOR_GEMINI_TIMEOUT_SECONDS
+        value: "5.0"
+      - key: INSTAGRAM_WEBHOOK_ENABLED
+        sync: false
+      - key: INSTAGRAM_AUTO_REPLY_ENABLED
+        sync: false
+      - key: INSTAGRAM_GRAPH_API_VERSION
+        value: v27.0
+      - key: INSTAGRAM_APP_SECRET
+        sync: false
+      - key: INSTAGRAM_WEBHOOK_VERIFY_TOKEN
+        sync: false
+      - key: INSTAGRAM_ACCESS_TOKEN
+        sync: false
+      - key: INSTAGRAM_BUSINESS_ACCOUNT_ID
+        sync: false
+      - key: INSTAGRAM_STORE_ID
+        sync: false

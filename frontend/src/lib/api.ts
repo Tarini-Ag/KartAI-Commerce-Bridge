@@ -502,3 +502,97 @@ export function confirmWhatsAppSimulatorOrder(
     }
   );
 }
+
+export function listInstagramSimulatorConversations(
+  storeId: string,
+  signal?: AbortSignal
+): Promise<SimulatorConversationListResponse> {
+  const qs = buildQuery({ store_id: storeId });
+  return requestJson<SimulatorConversationListResponse>(
+    `/api/v1/simulator/instagram/conversations${qs}`,
+    { signal }
+  );
+}
+
+export function startInstagramSimulatorConversation(
+  payload: {
+    store_id: string;
+    instagram_handle: string;
+    name?: string | null;
+    phone?: string | null;
+  },
+  signal?: AbortSignal
+): Promise<SimulatorConversationDetailResponse> {
+  return requestJson<SimulatorConversationDetailResponse>(
+    "/api/v1/simulator/instagram/conversations",
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    }
+  );
+}
+
+export function getInstagramSimulatorConversation(
+  storeId: string,
+  conversationId: string,
+  signal?: AbortSignal
+): Promise<SimulatorConversationDetailResponse> {
+  const qs = buildQuery({ store_id: storeId });
+  return requestJson<SimulatorConversationDetailResponse>(
+    `/api/v1/simulator/instagram/conversations/${conversationId}${qs}`,
+    { signal }
+  );
+}
+
+export function sendInstagramSimulatorMessage(
+  conversationId: string,
+  payload: { store_id: string; message: string },
+  signal?: AbortSignal
+): Promise<SimulatorMessageExchangeResponse> {
+  return requestJson<SimulatorMessageExchangeResponse>(
+    `/api/v1/simulator/instagram/conversations/${conversationId}/messages`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    }
+  );
+}
+
+export function checkInstagramSimulatorStock(
+  conversationId: string,
+  payload: { store_id: string; product_id: string; quantity: number },
+  signal?: AbortSignal
+): Promise<SimulatorMessageExchangeResponse> {
+  return requestJson<SimulatorMessageExchangeResponse>(
+    `/api/v1/simulator/instagram/conversations/${conversationId}/check-stock`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    }
+  );
+}
+
+export function confirmInstagramSimulatorOrder(
+  conversationId: string,
+  payload: {
+    store_id: string;
+    checkout_token: string;
+    product_id: string;
+    quantity: number;
+    delivery_address: string;
+    phone?: string | null;
+  },
+  signal?: AbortSignal
+): Promise<SimulatorMessageExchangeResponse> {
+  return requestJson<SimulatorMessageExchangeResponse>(
+    `/api/v1/simulator/instagram/conversations/${conversationId}/confirm-order`,
+    {
+      method: "POST",
+      body: payload,
+      signal,
+    }
+  );
+}

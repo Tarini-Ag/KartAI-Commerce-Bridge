@@ -244,6 +244,7 @@ export interface SimulatorCustomerSummary {
   name: string | null;
   phone: string | null;
   whatsapp_id: string | null;
+  instagram_id: string | null;
 }
 
 export interface SimulatorProductCard {

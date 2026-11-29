@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 if TYPE_CHECKING:
     from app.assistant.service import ConversationMessage
+    from app.integrations.instagram_checkout import InstagramCheckoutDraft
 from app.integrations.instagram_client import (
     MAX_INSTAGRAM_TEXT_BYTES,
     InstagramIntegrationError,
@@ -294,11 +295,12 @@ def _load_prior_history(
     db: Session,
     *,
     conversation_id: uuid.UUID,
-) -> list[ConversationMessage]:
+) -> tuple[list[ConversationMessage], InstagramCheckoutDraft | None]:
     from app.assistant.service import MAX_HISTORY_MESSAGES, ConversationMessage
+    from app.integrations.instagram_checkout import load_checkout_draft_from_payload
 
     rows = db.execute(
-        select(Message.direction, Message.body)
+        select(Message.direction, Message.body, Message.payload_json)
         .where(
             Message.conversation_id == conversation_id,
             Message.body.is_not(None),
@@ -306,29 +308,41 @@ def _load_prior_history(
         .order_by(Message.sent_at.desc(), Message.created_at.desc(), Message.id.desc())
         .limit(MAX_HISTORY_MESSAGES)
     ).all()
-    return [
+
+    active_draft: InstagramCheckoutDraft | None = None
+    for direction, _, payload_json in rows:
+        if direction == "outbound":
+            active_draft = load_checkout_draft_from_payload(payload_json)
+            break
+
+    history = [
         ConversationMessage(
             role="user" if direction == "inbound" else "assistant",
             content=body,
         )
-        for direction, body in reversed(rows)
+        for direction, body, _ in reversed(rows)
         if body and body.strip()
     ]
+    return history, active_draft
 
 
 async def _generate_instagram_reply(
     *,
     db: Session,
     store: Store,
-    customer_id: uuid.UUID,
+    channel: Channel,
+    conversation: Conversation,
+    customer: Customer,
     prior_history: list[ConversationMessage],
+    active_checkout_draft: InstagramCheckoutDraft | None,
     event: InstagramIncomingMessageEvent,
     provider_override: Any,
-) -> tuple[str, str, dict[str, Any]]:
+) -> tuple[str, str, dict[str, Any], InstagramCheckoutDraft | None]:
     from app.assistant.permissions import AssistantError
     from app.assistant.schemas import AssistantContext, TrackOrderInput
     from app.assistant.service import run_assistant_turn
     from app.assistant.tools import track_order
+    from app.integrations.instagram_checkout import handle_instagram_checkout_turn
     from app.services.buyer_commerce import (
         ORDER_NUMBER_PATTERN,
         ORDER_TRACKING_INTENT_PATTERN,
@@ -339,6 +353,7 @@ async def _generate_instagram_reply(
         run_buyer_catalog_search,
     )
 
+    customer_id = customer.id
     cleaned_text = (event.text or "").strip()
     if not cleaned_text:
         if event.has_attachments:
@@ -346,6 +361,7 @@ async def _generate_instagram_reply(
                 truncate_utf8_text(_ATTACHMENT_FALLBACK_REPLY),
                 "attachment_fallback",
                 {"has_attachments": True},
+                active_checkout_draft,
             )
         return (
             truncate_utf8_text(
@@ -354,7 +370,20 @@ async def _generate_instagram_reply(
             ),
             "empty_fallback",
             {},
+            active_checkout_draft,
         )
+
+    checkout_turn = handle_instagram_checkout_turn(
+        db=db,
+        store=store,
+        channel=channel,
+        conversation=conversation,
+        customer=customer,
+        active_draft=active_checkout_draft,
+        message_text=cleaned_text,
+    )
+    if checkout_turn is not None:
+        return checkout_turn
 
     buyer_ctx = AssistantContext(
         store_id=store.id,
@@ -394,6 +423,7 @@ async def _generate_instagram_reply(
                 "model": llm_result.model,
                 "iterations": llm_result.iterations,
             },
+            active_checkout_draft,
         )
     except Exception as exc:  # noqa: BLE001
         failure_category = classify_assistant_failure(exc)
@@ -423,6 +453,7 @@ async def _generate_instagram_reply(
                 truncate_utf8_text(format_tracked_order_reply(tracked)),
                 "tool_fallback",
                 {"action": "track_order"},
+                active_checkout_draft,
             )
         except AssistantError:
             return (
@@ -432,6 +463,7 @@ async def _generate_instagram_reply(
                 ),
                 "tool_fallback",
                 {"action": "track_order_not_found"},
+                active_checkout_draft,
             )
 
     if ORDER_TRACKING_INTENT_PATTERN.search(cleaned_text):
@@ -459,6 +491,7 @@ async def _generate_instagram_reply(
                 truncate_utf8_text(format_tracked_order_reply(tracked)),
                 "tool_fallback",
                 {"action": "track_latest_order"},
+                active_checkout_draft,
             )
         return (
             truncate_utf8_text(
@@ -467,6 +500,7 @@ async def _generate_instagram_reply(
             ),
             "tool_fallback",
             {"action": "no_orders_found"},
+            active_checkout_draft,
         )
 
     cards = run_buyer_catalog_search(
@@ -485,16 +519,18 @@ async def _generate_instagram_reply(
             ),
             "tool_fallback",
             {"action": "catalog_search", "result_count": len(cards)},
+            active_checkout_draft,
         )
 
     if checkout_requested:
         return (
             truncate_utf8_text(
-                f"Order placement isn't enabled directly in Instagram DM yet. {_STOREFRONT_CHECKOUT_NOTE} "
-                "I can help you browse products, check live stock, or track an existing order."
+                "Tell me which product and quantity you'd like to order (e.g., \"I want 2 handcrafted leather juttis\"), "
+                f"or {_STOREFRONT_CHECKOUT_NOTE[0].lower()}{_STOREFRONT_CHECKOUT_NOTE[1:]}"
             ),
-            "checkout_redirect",
-            {"action": "storefront_redirect"},
+            "checkout_prompt",
+            {"action": "checkout_prompt"},
+            active_checkout_draft,
         )
 
     if explicit_browse or min_price is not None or max_price is not None:
@@ -505,16 +541,18 @@ async def _generate_instagram_reply(
             ),
             "tool_fallback",
             {"action": "catalog_empty"},
+            active_checkout_draft,
         )
 
     return (
         truncate_utf8_text(
             "Hi! I can help you browse products (e.g., \"Show me silver earrings under 500\"), "
-            "check live stock, or track an existing order. "
+            "check live stock, place an order (e.g., \"I want 2 silver earrings\"), or track an existing order. "
             f"{_STOREFRONT_CHECKOUT_NOTE}"
         ),
         "provider_unavailable",
         {"action": "capability_prompt"},
+        active_checkout_draft,
     )
 
 
@@ -580,7 +618,9 @@ async def process_single_instagram_event(
         sent_at=inbound_sent_at,
     )
 
-    prior_history = _load_prior_history(db, conversation_id=conversation.id)
+    prior_history, active_checkout_draft = _load_prior_history(
+        db, conversation_id=conversation.id
+    )
 
     cleaned_body = (event.text or "").strip()
     inbound_body = cleaned_body or (
@@ -622,13 +662,18 @@ async def process_single_instagram_event(
             conversation_id=conversation.id,
         )
 
-    reply_text, assistant_mode, reply_meta = await _generate_instagram_reply(
-        db=db,
-        store=store,
-        customer_id=customer.id,
-        prior_history=prior_history,
-        event=event,
-        provider_override=provider_override,
+    reply_text, assistant_mode, reply_meta, next_checkout_draft = (
+        await _generate_instagram_reply(
+            db=db,
+            store=store,
+            channel=channel,
+            conversation=conversation,
+            customer=customer,
+            prior_history=prior_history,
+            active_checkout_draft=active_checkout_draft,
+            event=event,
+            provider_override=provider_override,
+        )
     )
     reply_text = truncate_utf8_text(reply_text, max_bytes=MAX_INSTAGRAM_TEXT_BYTES)
     reply_utf8_bytes = len(reply_text.encode("utf-8"))
@@ -687,6 +732,11 @@ async def process_single_instagram_event(
             "delivery_status": delivery_status,
             "reply_meta": reply_meta,
             "delivery_meta": delivery_meta,
+            "checkout_state": (
+                next_checkout_draft.model_dump(mode="json")
+                if next_checkout_draft is not None
+                else None
+            ),
         },
         sent_at=outbound_sent_at,
     )

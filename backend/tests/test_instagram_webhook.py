@@ -237,8 +237,21 @@ def test_post_webhook_signature_validation_and_malformed_json(
         extra_sensitive=(
             "Private message content should not be logged",
             "igsid-buyer-1001",
+            "m_valid_1",
         ),
     )
+    info_logs = "\n".join(rec.getMessage() for rec in caplog.records)
+    for expected_token in (
+        "received_messages=1",
+        "ignored_echoes=0",
+        "ignored_non_messages=0",
+        "ignored_unknown=0",
+        "duplicates_skipped=0",
+        "with_sender_id=1",
+        "with_message_id=1",
+        "with_text=1",
+    ):
+        assert expected_token in info_logs
 
     # 2. Invalid signature -> HTTP 403
     caplog.clear()

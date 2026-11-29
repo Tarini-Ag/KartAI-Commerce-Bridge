@@ -30,6 +30,12 @@ from app.integrations.instagram_webhook import (
 )
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+if not logger.handlers and not logging.getLogger().handlers:
+    _console_handler = logging.StreamHandler()
+    _console_handler.setLevel(logging.INFO)
+    _console_handler.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    logger.addHandler(_console_handler)
 
 router = APIRouter(prefix="/integrations/instagram", tags=["instagram-webhook"])
 
@@ -176,14 +182,21 @@ async def receive_instagram_webhook(
             provider_override=provider_override,
         )
 
+    with_sender_id = sum(1 for event in parsed.events if event.sender_id)
+    with_message_id = sum(1 for event in parsed.events if event.message_id)
+    with_text = sum(1 for event in parsed.events if event.text)
+
     logger.info(
-        "Instagram webhook event acknowledged object=%s received_messages=%d ignored_echoes=%d ignored_non_messages=%d ignored_unknown=%d duplicates_skipped=%d auto_reply_queued=%s",
+        "Instagram webhook event acknowledged object=%s received_messages=%d ignored_echoes=%d ignored_non_messages=%d ignored_unknown=%d duplicates_skipped=%d with_sender_id=%d with_message_id=%d with_text=%d auto_reply_queued=%s",
         parsed.object_type or "unknown",
         len(parsed.events),
         parsed.ignored_echoes,
         parsed.ignored_non_messages,
         parsed.ignored_unknown,
         parsed.duplicates_skipped,
+        with_sender_id,
+        with_message_id,
+        with_text,
         auto_reply_queued,
     )
 

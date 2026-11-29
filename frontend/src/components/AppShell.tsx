@@ -9,6 +9,7 @@ import {
   ChannelsIcon,
   CloseIcon,
   CustomersIcon,
+  InstagramIcon,
   InventoryIcon,
   LayoutDashboardIcon,
   MenuIcon,
@@ -69,9 +70,16 @@ const NAV_ITEMS: NavItem[] = [
   {
     href: "/channels",
     label: "Channels",
-    subtitle: "WhatsApp and Instagram commerce connectors.",
+    subtitle: "WhatsApp commerce simulator connected to live store data.",
     badge: "Stage 2",
     icon: ChannelsIcon,
+  },
+  {
+    href: "/instagram",
+    label: "Instagram DM",
+    subtitle: "Instagram Direct Messages buyer shopping simulator.",
+    badge: "Demo",
+    icon: InstagramIcon,
   },
   {
     href: "/settings",
