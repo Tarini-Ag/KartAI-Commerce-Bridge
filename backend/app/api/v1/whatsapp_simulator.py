@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -63,6 +65,49 @@ _FILLER_PHRASES = re.compile(
 def get_simulator_assistant_provider_override() -> Any:
     """Hook allowing tests to inject a deterministic mock AssistantProvider."""
     return None
+
+
+def _classify_simulator_failure_category(exc: BaseException) -> str:
+    """Classify LLM/assistant exceptions for secret-free structured simulator logs."""
+    from app.assistant.permissions import (
+        AssistantConfigurationError,
+        AssistantError,
+        AssistantProviderError,
+        AssistantProviderRateLimitError,
+        AssistantProviderTimeoutError,
+    )
+
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError, AssistantProviderTimeoutError)):
+        return "timeout"
+    if isinstance(exc, AssistantProviderRateLimitError):
+        return "rate_limit"
+    if isinstance(exc, AssistantConfigurationError):
+        return "configuration"
+    if isinstance(exc, AssistantProviderError):
+        return "provider_unavailable"
+    if isinstance(exc, AssistantError):
+        return "assistant_error"
+    return "unexpected_error"
+
+
+def _resolve_simulator_provider(provider_override: Any) -> tuple[Any, float]:
+    """Build bounded fail-fast simulator Gemini provider when Gemini is active."""
+    from app.assistant.config import (
+        get_selected_provider_name,
+        get_simulator_gemini_settings,
+        get_simulator_gemini_timeout_seconds,
+    )
+    from app.assistant.providers.gemini_provider import GeminiInteractionsProvider
+
+    timeout_seconds = get_simulator_gemini_timeout_seconds()
+    if provider_override is not None:
+        return provider_override, timeout_seconds
+
+    if get_selected_provider_name() == "gemini":
+        sim_settings = get_simulator_gemini_settings()
+        return GeminiInteractionsProvider(settings=sim_settings), sim_settings.timeout_seconds
+
+    return None, timeout_seconds
 
 
 def _ensure_demo_store_match(db: Session, requested_store_id: uuid.UUID) -> uuid.UUID:
@@ -556,14 +601,34 @@ async def send_simulator_message(
 
     outbound_body: str
     outbound_payload: dict[str, Any] = {"demo_mode": True}
+    llm_started = time.perf_counter()
+    timeout_seconds = 5.0
 
     try:
-        llm_result = await run_assistant_turn(
-            db=db,
-            context=buyer_ctx,
-            user_message=payload.message,
-            history=prior_history,
-            provider=provider_override,
+        active_provider, timeout_seconds = _resolve_simulator_provider(provider_override)
+        llm_result = await asyncio.wait_for(
+            run_assistant_turn(
+                db=db,
+                context=buyer_ctx,
+                user_message=payload.message,
+                history=prior_history,
+                provider=active_provider,
+            ),
+            timeout=timeout_seconds,
+        )
+        provider_latency_ms = int(round((time.perf_counter() - llm_started) * 1000))
+        logger.info(
+            "WhatsApp simulator assistant succeeded provider=%s model=%s iterations=%d provider_latency_ms=%d",
+            llm_result.provider,
+            llm_result.model,
+            llm_result.iterations,
+            provider_latency_ms,
+            extra={
+                "provider": llm_result.provider,
+                "model": llm_result.model,
+                "iterations": llm_result.iterations,
+                "provider_latency_ms": provider_latency_ms,
+            },
         )
         outbound_body = llm_result.message
         outbound_payload["assistant_mode"] = "llm"
@@ -585,11 +650,13 @@ async def send_simulator_message(
             )
             if cards:
                 outbound_payload["products"] = cards
-    except AssistantError as exc:
-        logger.warning(
-            "WhatsApp simulator buyer assistant fell back to direct read-only tool lookup error=%s",
-            type(exc).__name__,
-        )
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, HTTPException):
+            raise
+        provider_latency_ms = int(round((time.perf_counter() - llm_started) * 1000))
+        failure_category = _classify_simulator_failure_category(exc)
+        fallback_started = time.perf_counter()
+
         order_match = _ORDER_NUMBER_PATTERN.search(payload.message)
         _, min_price, max_price, explicit_browse = _extract_search_intent(
             payload.message
@@ -644,6 +711,25 @@ async def send_simulator_message(
                     "check stock, or track an existing CHK-/ORD- order number."
                 )
                 outbound_payload["assistant_mode"] = "provider_unavailable"
+
+        fallback_latency_ms = int(round((time.perf_counter() - fallback_started) * 1000))
+        logger.warning(
+            "WhatsApp simulator fallback executed failure_category=%s error_type=%s provider_latency_ms=%d fallback_latency_ms=%d timeout_seconds=%.2f assistant_mode=%s",
+            failure_category,
+            type(exc).__name__,
+            provider_latency_ms,
+            fallback_latency_ms,
+            timeout_seconds,
+            outbound_payload.get("assistant_mode", "unknown"),
+            extra={
+                "failure_category": failure_category,
+                "error_type": type(exc).__name__,
+                "provider_latency_ms": provider_latency_ms,
+                "fallback_latency_ms": fallback_latency_ms,
+                "timeout_seconds": timeout_seconds,
+                "assistant_mode": outbound_payload.get("assistant_mode", "unknown"),
+            },
+        )
 
     outbound_time = datetime.now(timezone.utc)
     outbound_msg = Message(

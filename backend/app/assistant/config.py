@@ -18,6 +18,7 @@ DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 DEFAULT_OPENAI_TIMEOUT_SECONDS = 30.0
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 DEFAULT_GEMINI_TIMEOUT_SECONDS = 30.0
+DEFAULT_SIMULATOR_GEMINI_TIMEOUT_SECONDS = 5.0
 DEFAULT_MAX_TOOL_ITERATIONS = 5
 
 
@@ -41,6 +42,7 @@ class GeminiSettings(BaseModel):
     model: str = Field(default=DEFAULT_GEMINI_MODEL, min_length=1)
     timeout_seconds: float = Field(default=DEFAULT_GEMINI_TIMEOUT_SECONDS, gt=0.0, le=120.0)
     max_tool_iterations: int = Field(default=DEFAULT_MAX_TOOL_ITERATIONS, ge=1, le=10)
+    fail_fast: bool = Field(default=False)
 
 
 def _parse_timeout(env_var: str, default: float) -> float:
@@ -131,4 +133,25 @@ def get_gemini_settings() -> GeminiSettings:
             "GEMINI_TIMEOUT_SECONDS", DEFAULT_GEMINI_TIMEOUT_SECONDS
         ),
         max_tool_iterations=_parse_max_iterations(),
+    )
+
+
+def get_simulator_gemini_timeout_seconds() -> float:
+    """Resolve the WhatsApp Simulator Gemini response timeout (defaults to ~5s)."""
+    load_dotenv(dotenv_path=ENV_FILE)
+    return _parse_timeout(
+        "WHATSAPP_SIMULATOR_GEMINI_TIMEOUT_SECONDS",
+        DEFAULT_SIMULATOR_GEMINI_TIMEOUT_SECONDS,
+    )
+
+
+def get_simulator_gemini_settings() -> GeminiSettings:
+    """Load fail-fast Gemini settings for the interactive WhatsApp simulator."""
+    base = get_gemini_settings()
+    return GeminiSettings(
+        api_key=base.api_key,
+        model=base.model,
+        timeout_seconds=get_simulator_gemini_timeout_seconds(),
+        max_tool_iterations=base.max_tool_iterations,
+        fail_fast=True,
     )

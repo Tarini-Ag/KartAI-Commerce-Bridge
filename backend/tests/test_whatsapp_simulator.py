@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import time
 import uuid
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from google.genai import errors as genai_errors
 from sqlalchemy import delete, func, select
 
 from app.api.v1.whatsapp_simulator import get_simulator_assistant_provider_override
@@ -435,3 +440,239 @@ def test_whatsapp_simulator_enforces_demo_store_and_dev_gates(
         f"/api/v1/simulator/whatsapp/conversations?store_id={ids['demo_store_id']}"
     )
     assert prod.status_code == 404
+
+
+def test_whatsapp_simulator_gemini_within_timeout_and_logs_latency(
+    simulator_env,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    from app.assistant.config import GeminiSettings
+    from app.assistant.providers.gemini_provider import GeminiInteractionsProvider
+
+    client, ids, _ = simulator_env
+    store_id = str(ids["demo_store_id"])
+    monkeypatch.setenv("WHATSAPP_SIMULATOR_GEMINI_TIMEOUT_SECONDS", "2.0")
+
+    start_resp = client.post(
+        "/api/v1/simulator/whatsapp/conversations",
+        json={"store_id": store_id, "name": "Fast Buyer", "phone": "+919876500150"},
+    )
+    conv_id = start_resp.json()["conversation"]["id"]
+
+    class FastFakeInteractions:
+        def __init__(self) -> None:
+            self.step = 0
+
+        async def create(self, **kwargs: Any) -> Any:
+            await asyncio.sleep(0.02)
+            self.step += 1
+            if self.step == 1:
+                return SimpleNamespace(
+                    id="int_fast_1",
+                    status="requires_action",
+                    output_text=None,
+                    steps=[
+                        SimpleNamespace(
+                            type="function_call",
+                            id="fc_fast_1",
+                            name="search_products",
+                            arguments={"query": "Earrings", "max_price": "500.00"},
+                            model_dump=lambda exclude_none=True: {
+                                "type": "function_call",
+                                "id": "fc_fast_1",
+                                "name": "search_products",
+                                "arguments": {"query": "Earrings", "max_price": "500.00"},
+                            },
+                        )
+                    ],
+                )
+            return SimpleNamespace(
+                id="int_fast_2",
+                status="completed",
+                output_text="Found matching silver earrings under INR 500.",
+                steps=[],
+            )
+
+    fast_provider = GeminiInteractionsProvider(
+        settings=GeminiSettings(
+            api_key="AIza-fast-sim-secret",  # type: ignore[arg-type]
+            model="gemini-3.8-flash",
+            timeout_seconds=2.0,
+            fail_fast=True,
+        ),
+        client=SimpleNamespace(aio=SimpleNamespace(interactions=FastFakeInteractions())),  # type: ignore[arg-type]
+    )
+    app.dependency_overrides[get_simulator_assistant_provider_override] = lambda: fast_provider
+
+    caplog.set_level(logging.INFO, logger="app.api.v1.whatsapp_simulator")
+    caplog.clear()
+
+    msg_resp = client.post(
+        f"/api/v1/simulator/whatsapp/conversations/{conv_id}/messages",
+        json={"store_id": store_id, "message": "Show me silver earrings under 500."},
+    )
+    assert msg_resp.status_code == 200
+    outbound = msg_resp.json()["appended_messages"][1]
+    assert outbound["payload_json"]["assistant_mode"] == "llm"
+    assert outbound["body"] == "Found matching silver earrings under INR 500."
+    product_ids = {p["product_id"] for p in outbound["payload_json"]["products"]}
+    assert str(ids["studs_id"]) in product_ids
+    assert str(ids["drops_id"]) in product_ids
+    assert any(
+        getattr(rec, "provider_latency_ms", None) is not None
+        for rec in caplog.records
+    )
+
+
+def test_whatsapp_simulator_timeout_and_503_trigger_immediate_real_fallback(
+    simulator_env,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+):
+    from app.assistant.config import GeminiSettings
+    from app.assistant.providers.gemini_provider import GeminiInteractionsProvider
+
+    client, ids, _ = simulator_env
+    store_id = str(ids["demo_store_id"])
+    monkeypatch.setenv("WHATSAPP_SIMULATOR_GEMINI_TIMEOUT_SECONDS", "0.15")
+
+    start_resp = client.post(
+        "/api/v1/simulator/whatsapp/conversations",
+        json={"store_id": store_id, "name": "Timeout Buyer", "phone": "+919876500151"},
+    )
+    conv_id = start_resp.json()["conversation"]["id"]
+
+    # 1. Hanging Gemini exceeds ~0.15s timeout -> immediately cancelled & falls back to real catalog
+    class HangingInteractions:
+        def __init__(self) -> None:
+            self.cancelled = False
+            self.completed = False
+
+        async def create(self, **kwargs: Any) -> Any:
+            try:
+                await asyncio.sleep(8.0)
+                self.completed = True
+                return SimpleNamespace(id="never", status="completed", output_text="never", steps=[])
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+
+    hanging_interactions = HangingInteractions()
+    hanging_provider = GeminiInteractionsProvider(
+        settings=GeminiSettings(
+            api_key="AIza-hang-secret",  # type: ignore[arg-type]
+            model="gemini-3.8-flash",
+            timeout_seconds=0.15,
+            fail_fast=True,
+        ),
+        client=SimpleNamespace(aio=SimpleNamespace(interactions=hanging_interactions)),  # type: ignore[arg-type]
+    )
+    app.dependency_overrides[get_simulator_assistant_provider_override] = lambda: hanging_provider
+
+    caplog.set_level(logging.WARNING, logger="app.api.v1.whatsapp_simulator")
+    caplog.clear()
+
+    t0 = time.perf_counter()
+    timeout_resp = client.post(
+        f"/api/v1/simulator/whatsapp/conversations/{conv_id}/messages",
+        json={"store_id": store_id, "message": "Show me silver earrings under 500."},
+    )
+    elapsed = time.perf_counter() - t0
+    assert timeout_resp.status_code == 200
+    assert hanging_interactions.cancelled is True
+    assert hanging_interactions.completed is False
+    assert elapsed < 8.0
+    timeout_outbound = timeout_resp.json()["appended_messages"][1]
+    assert timeout_outbound["payload_json"]["assistant_mode"] == "tool_fallback"
+    product_ids = {p["product_id"] for p in timeout_outbound["payload_json"]["products"]}
+    assert str(ids["studs_id"]) in product_ids
+    assert str(ids["drops_id"]) in product_ids
+    assert str(ids["bangle_id"]) not in product_ids
+
+    timeout_logs = [r for r in caplog.records if getattr(r, "failure_category", None) == "timeout"]
+    assert len(timeout_logs) == 1
+    assert 100 <= timeout_logs[0].provider_latency_ms < 1000
+    assert timeout_logs[0].fallback_latency_ms >= 0
+    assert "AIza-hang-secret" not in timeout_logs[0].getMessage()
+    assert "+919876500151" not in timeout_logs[0].getMessage()
+
+    # 2. Gemini HTTP 503 via GeminiInteractionsProvider -> fails once and executes order/catalog fallback
+    class OutageInteractions:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def create(self, **kwargs: Any) -> Any:
+            self.calls += 1
+            raise genai_errors.APIError(
+                503,
+                {"error": {"status": "UNAVAILABLE", "message": "Service Unavailable"}},
+            )
+
+    outage_interactions = OutageInteractions()
+    outage_provider = GeminiInteractionsProvider(
+        settings=GeminiSettings(
+            api_key="AIza-outage-secret",  # type: ignore[arg-type]
+            model="gemini-3.8-flash",
+            timeout_seconds=0.5,
+            fail_fast=True,
+        ),
+        client=SimpleNamespace(aio=SimpleNamespace(interactions=outage_interactions)),  # type: ignore[arg-type]
+    )
+    app.dependency_overrides[get_simulator_assistant_provider_override] = lambda: outage_provider
+    caplog.clear()
+
+    outage_resp = client.post(
+        f"/api/v1/simulator/whatsapp/conversations/{conv_id}/messages",
+        json={"store_id": store_id, "message": "Show me silver earrings under 500."},
+    )
+    assert outage_resp.status_code == 200
+    assert outage_interactions.calls == 1
+    assert outage_resp.json()["appended_messages"][1]["payload_json"]["assistant_mode"] == "tool_fallback"
+    outage_logs = [
+        r for r in caplog.records if getattr(r, "failure_category", None) == "provider_unavailable"
+    ]
+    assert len(outage_logs) == 1
+    assert outage_logs[0].fallback_latency_ms >= 0
+
+
+def test_whatsapp_simulator_unexpected_provider_error_hides_internal_details(
+    simulator_env,
+    caplog: pytest.LogCaptureFixture,
+):
+    client, ids, _ = simulator_env
+    store_id = str(ids["demo_store_id"])
+
+    start_resp = client.post(
+        "/api/v1/simulator/whatsapp/conversations",
+        json={"store_id": store_id, "name": "Safe Error Buyer", "phone": "+919876500152"},
+    )
+    conv_id = start_resp.json()["conversation"]["id"]
+
+    class BrokenProvider:
+        provider_name = "gemini"
+        model_name = "gemini-3.8-flash"
+
+        async def generate_turn(self, **kwargs: Any) -> Any:
+            raise RuntimeError("INTERNAL_SECRET_db_password=do_not_expose_xyz")
+
+    app.dependency_overrides[get_simulator_assistant_provider_override] = lambda: BrokenProvider()
+    caplog.set_level(logging.WARNING, logger="app.api.v1.whatsapp_simulator")
+    caplog.clear()
+
+    msg_resp = client.post(
+        f"/api/v1/simulator/whatsapp/conversations/{conv_id}/messages",
+        json={"store_id": store_id, "message": "Hello there!"},
+    )
+    assert msg_resp.status_code == 200
+    body_text = msg_resp.text
+    assert "INTERNAL_SECRET_db_password" not in body_text
+    assert "do_not_expose_xyz" not in body_text
+    assert "RuntimeError" not in body_text
+    assert msg_resp.json()["appended_messages"][1]["payload_json"]["assistant_mode"] == "provider_unavailable"
+
+    err_logs = [r for r in caplog.records if getattr(r, "failure_category", None) == "unexpected_error"]
+    assert len(err_logs) == 1
+    assert "INTERNAL_SECRET_db_password" not in err_logs[0].getMessage()
+    assert "do_not_expose_xyz" not in err_logs[0].getMessage()
+    assert "+919876500152" not in err_logs[0].getMessage()

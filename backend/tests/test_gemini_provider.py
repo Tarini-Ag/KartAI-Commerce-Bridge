@@ -21,6 +21,8 @@ from sqlalchemy.orm import Session
 
 from app.assistant import (
     DEFAULT_GEMINI_MODEL,
+    DEFAULT_GEMINI_TIMEOUT_SECONDS,
+    DEFAULT_SIMULATOR_GEMINI_TIMEOUT_SECONDS,
     AssistantConfigurationError,
     AssistantContext,
     AssistantProviderError,
@@ -34,6 +36,8 @@ from app.assistant import (
     create_assistant_provider,
     get_gemini_settings,
     get_selected_provider_name,
+    get_simulator_gemini_settings,
+    get_simulator_gemini_timeout_seconds,
     run_assistant_turn,
 )
 from app.db import get_engine
@@ -272,6 +276,36 @@ def test_gemini_configuration_and_provider_selection(
     monkeypatch.setenv("ASSISTANT_PROVIDER", "invalid-provider")
     with pytest.raises(AssistantConfigurationError):
         get_selected_provider_name()
+
+
+def test_simulator_gemini_settings_keep_global_timeout_and_bound_sdk_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test-secret-key-999")
+    monkeypatch.delenv("GEMINI_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("WHATSAPP_SIMULATOR_GEMINI_TIMEOUT_SECONDS", raising=False)
+
+    global_settings = get_gemini_settings()
+    sim_settings = get_simulator_gemini_settings()
+
+    assert global_settings.timeout_seconds == DEFAULT_GEMINI_TIMEOUT_SECONDS == 30.0
+    assert global_settings.fail_fast is False
+    assert sim_settings.timeout_seconds == DEFAULT_SIMULATOR_GEMINI_TIMEOUT_SECONDS == 5.0
+    assert sim_settings.fail_fast is True
+
+    monkeypatch.setenv("WHATSAPP_SIMULATOR_GEMINI_TIMEOUT_SECONDS", "4.5")
+    assert get_simulator_gemini_timeout_seconds() == 4.5
+    custom_sim = get_simulator_gemini_settings()
+    assert custom_sim.timeout_seconds == 4.5
+    assert get_gemini_settings().timeout_seconds == 30.0
+
+    provider = GeminiInteractionsProvider(settings=custom_sim)
+    rc = provider._client.aio.interactions.sdk_configuration.retry_config
+    assert provider._client.aio.interactions.sdk_configuration.timeout_ms == 4500
+    assert rc.max_retries == 1
+    assert rc.status_codes_override == ["599"]
+    assert rc.backoff.initial_interval == 0
+    assert rc.backoff.max_interval == 0
 
 
 def test_gemini_tool_declarations_by_role() -> None:
@@ -599,3 +633,35 @@ async def test_gemini_provider_errors_and_timeouts(
     )
     with pytest.raises(AssistantProviderError):
         await run_assistant_turn(db=db_session, context=ctx, user_message="Hi", provider=failed_provider)
+
+
+@pytest.mark.anyio
+async def test_gemini_provider_enforces_asyncio_wall_clock_timeout(
+    db_session: Session,
+    gemini_store: dict[str, uuid.UUID],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class HangingInteractions:
+        async def create(self, **kwargs: Any) -> Any:
+            await asyncio.sleep(2.0)
+            return _make_text_interaction("too late")
+
+    caplog.set_level(logging.ERROR, logger="app.assistant.providers.gemini_provider")
+    caplog.clear()
+
+    settings = GeminiSettings(
+        api_key="AIza-timeout-secret",  # type: ignore[arg-type]
+        model="gemini-3.8-flash",
+        timeout_seconds=0.1,
+        fail_fast=True,
+    )
+    hanging_client = SimpleNamespace(aio=SimpleNamespace(interactions=HangingInteractions()))
+    provider = GeminiInteractionsProvider(settings=settings, client=hanging_client)  # type: ignore[arg-type]
+    ctx = AssistantContext(store_id=gemini_store["store_id"], role="buyer")
+
+    with pytest.raises(AssistantProviderTimeoutError) as exc_info:
+        await run_assistant_turn(db=db_session, context=ctx, user_message="Hi", provider=provider)
+    assert isinstance(exc_info.value.__cause__, (asyncio.TimeoutError, TimeoutError))
+    assert caplog.records[-1].error_category == "timeout"
+    assert caplog.records[-1].latency_ms is not None
+    assert "AIza-timeout-secret" not in caplog.records[-1].getMessage()

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import Sequence
 from copy import deepcopy
 from typing import Any
@@ -168,14 +169,16 @@ def _log_gemini_failure(
     provider_status: str | None,
     error_category: str,
     provider_message: str,
+    latency_ms: int | None = None,
 ) -> None:
     """Emit structured server-side logs without secrets, headers, or customer data."""
     logger.error(
-        "Gemini request failed category=%s http_status=%s provider_status=%s model=%s message=%s",
+        "Gemini request failed category=%s http_status=%s provider_status=%s model=%s latency_ms=%s message=%s",
         error_category,
         http_status,
         provider_status or "none",
         model,
+        latency_ms,
         provider_message,
         extra={
             "provider": "gemini",
@@ -184,6 +187,7 @@ def _log_gemini_failure(
             "provider_status": provider_status,
             "error_category": error_category,
             "provider_message": provider_message,
+            "latency_ms": latency_ms,
         },
     )
 
@@ -360,10 +364,25 @@ class GeminiInteractionsProvider:
         client: genai.Client | None = None,
     ) -> None:
         self._settings = settings or get_gemini_settings()
-        self._client = client or genai.Client(
-            api_key=self._settings.api_key.get_secret_value(),
-            http_options={"timeout": self._settings.timeout_seconds},
-        )
+        if client is not None:
+            self._client = client
+        else:
+            timeout_ms = max(1, int(round(self._settings.timeout_seconds * 1000)))
+            http_options: dict[str, Any] = {"timeout": timeout_ms}
+            if self._settings.fail_fast:
+                # google-genai normalizes attempts=0->1 and _gaos treats max_retries=1 with
+                # retry_connection_errors=True; disable retryable status codes and backoff delay.
+                http_options["retry_options"] = {
+                    "attempts": 1,
+                    "initial_delay": 0.0,
+                    "max_delay": 0.0,
+                    "jitter": 0.0,
+                    "http_status_codes": [599],
+                }
+            self._client = genai.Client(
+                api_key=self._settings.api_key.get_secret_value(),
+                http_options=http_options,
+            )
 
     @property
     def provider_name(self) -> str:
@@ -383,17 +402,22 @@ class GeminiInteractionsProvider:
         """Send an Interactions API turn to Gemini and normalize text or function calls."""
         gemini_tools = [build_gemini_function_tool(tool) for tool in tools]
         gemini_input = _to_gemini_input_steps(input_items)
+        started = time.perf_counter()
 
         try:
-            interaction = await self._client.aio.interactions.create(
-                model=self._settings.model,
-                system_instruction=instructions,
-                input=gemini_input,
-                tools=gemini_tools,
-                store=False,
+            interaction = await asyncio.wait_for(
+                self._client.aio.interactions.create(
+                    model=self._settings.model,
+                    system_instruction=instructions,
+                    input=gemini_input,
+                    tools=gemini_tools,
+                    store=False,
+                    timeout=self._settings.timeout_seconds,
+                ),
                 timeout=self._settings.timeout_seconds,
             )
         except (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException) as exc:
+            latency_ms = int(round((time.perf_counter() - started) * 1000))
             sanitized_msg = _sanitize_provider_message(str(exc) or "Request timed out.")
             _log_gemini_failure(
                 model=self._settings.model,
@@ -401,11 +425,13 @@ class GeminiInteractionsProvider:
                 provider_status="DEADLINE_EXCEEDED",
                 error_category="timeout",
                 provider_message=sanitized_msg,
+                latency_ms=latency_ms,
             )
             raise AssistantProviderTimeoutError(
                 "The AI assistant timed out while waiting for Gemini."
             ) from exc
         except httpx.RequestError as exc:
+            latency_ms = int(round((time.perf_counter() - started) * 1000))
             sanitized_msg = _sanitize_provider_message(
                 f"{type(exc).__name__}: {exc}"
             )
@@ -415,11 +441,13 @@ class GeminiInteractionsProvider:
                 provider_status="NETWORK_ERROR",
                 error_category="network_error",
                 provider_message=sanitized_msg,
+                latency_ms=latency_ms,
             )
             raise AssistantProviderError(
                 "Unable to reach Gemini service."
             ) from exc
         except genai_errors.APIError as exc:
+            latency_ms = int(round((time.perf_counter() - started) * 1000))
             code, provider_status, provider_message = _extract_api_error_details(exc)
             exc_cls, error_category, safe_message = _classify_gemini_api_error(
                 code=code,
@@ -433,9 +461,11 @@ class GeminiInteractionsProvider:
                 provider_status=provider_status,
                 error_category=error_category,
                 provider_message=provider_message,
+                latency_ms=latency_ms,
             )
             raise exc_cls(safe_message) from exc
         except Exception as exc:  # noqa: BLE001
+            latency_ms = int(round((time.perf_counter() - started) * 1000))
             sanitized_msg = _sanitize_provider_message(
                 f"{type(exc).__name__}: {exc}"
             )
@@ -445,11 +475,13 @@ class GeminiInteractionsProvider:
                 provider_status="UNEXPECTED_ERROR",
                 error_category="unexpected_error",
                 provider_message=sanitized_msg,
+                latency_ms=latency_ms,
             )
             raise AssistantProviderError(
                 "Gemini provider failed unexpectedly while generating a response."
             ) from exc
 
+        latency_ms = int(round((time.perf_counter() - started) * 1000))
         if getattr(interaction, "status", None) == "failed":
             _log_gemini_failure(
                 model=self._settings.model,
@@ -457,10 +489,22 @@ class GeminiInteractionsProvider:
                 provider_status="failed",
                 error_category="interaction_failed",
                 provider_message="Gemini interaction returned status='failed'.",
+                latency_ms=latency_ms,
             )
             raise AssistantProviderError(
                 "Gemini interaction failed to complete."
             )
+
+        logger.info(
+            "Gemini request succeeded model=%s latency_ms=%d",
+            self._settings.model,
+            latency_ms,
+            extra={
+                "provider": "gemini",
+                "model": self._settings.model,
+                "latency_ms": latency_ms,
+            },
+        )
 
         tool_calls, dumped_steps = _extract_tool_calls_and_steps(interaction)
         output_text = _extract_output_text(interaction)
